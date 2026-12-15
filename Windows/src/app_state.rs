@@ -6930,9 +6930,11 @@ impl AppState {
                 .store
                 .get_meeting(mid)?
                 .ok_or_else(|| anyhow!("Reunião não encontrada"))?;
+            // The same transcript "Refazer" and the export read: the refined one when there is.
             let lines = rec
-                .transcript_md
+                .refined_transcript_md
                 .as_deref()
+                .or(rec.transcript_md.as_deref())
                 .map(|md| parse_transcript_markdown(md, &rec.speaker_aliases))
                 .unwrap_or_default();
             MeetingQAContext {
@@ -7419,6 +7421,38 @@ impl AppState {
         template: &MeetingTemplate,
         style: MeetingSummaryStyle,
     ) -> SynthesizedNotes {
+        let synth = self.synthesize_meeting_notes_as(title, lines, user_notes, template, style, false).await;
+        // In Auto, a cloud key that fails (no internet, say) hands the request to the local AI,
+        // which can't take a long meeting at once: the ata is written again the local way, in
+        // parts its size. The same as "Perguntar" does. Not when the user stopped it.
+        let failed = synth
+            .engine_name
+            .as_deref()
+            .and_then(|e| e.strip_prefix(AI_NOTES_FAILED))
+            .is_some_and(|why| why != NOTES_STOPPED);
+        if failed {
+            let ai_cfg = self.ai_config();
+            let caps = AIEngineService::probe_capabilities_cached(&ai_cfg).await;
+            let resolved = AIEngineService::resolve(&ai_cfg, &caps, AITaskKind::MeetingEnhancement);
+            if resolved.engine_id == "byok" && ai_cfg.mode == AIProcessingMode::Auto && caps.local_reachable {
+                tracing::info!("meeting notes: the cloud failed; writing them again the local AI's way");
+                return self.synthesize_meeting_notes_as(title, lines, user_notes, template, style, true).await;
+            }
+        }
+        synth
+    }
+
+    /// The ata as `synthesize_meeting_notes_async` writes it; `as_local` writes it the local AI's
+    /// way (its size, its steps) whatever Auto resolves to.
+    async fn synthesize_meeting_notes_as(
+        &self,
+        title: &str,
+        lines: &[MeetingTranscriptLine],
+        user_notes: &str,
+        template: &MeetingTemplate,
+        style: MeetingSummaryStyle,
+        as_local: bool,
+    ) -> SynthesizedNotes {
         // The subtitles' translation sits in the transcript as its own "speaker"; the ata is
         // written from what was said, so it doesn't count it as a participant or say it twice.
         let spoken_only: Vec<MeetingTranscriptLine> = lines
@@ -7431,7 +7465,7 @@ impl AppState {
             title, lines, user_notes, template, style,
         );
         let s = self.settings.snapshot();
-        if lines.is_empty() || !s.meeting_summarization_enabled {
+        if !s.meeting_summarization_enabled || (lines.is_empty() && user_notes.trim().is_empty()) {
             return synth;
         }
         let ai_cfg = self.ai_config();
@@ -7454,12 +7488,53 @@ impl AppState {
                 "Anotações detalhadas e bem organizadas, preservando os detalhes importantes e os momentos [M:SS]."
             }
         };
+        // Nothing said (or nothing recorded), only typed: the ata is written from the typed notes.
+        if lines.is_empty() {
+            let system = format!(
+                "{}\n- Não há transcrição desta reunião: escreva a ata só a partir das anotações do \
+                 usuário, sem momentos [M:SS].",
+                meeting_notes_system_prompt(&template.name, style_hint, &sections_spec)
+            );
+            let user = format!("Título da reunião: {title}\n\nAnotações do usuário:\n{}", user_notes.trim());
+            let cancelled = crate::ai::local::notes_cancelled();
+            cancelled.store(false, Ordering::SeqCst);
+            self.note_meeting_stage("escrevendo");
+            let answer = tokio::select! {
+                r = AIEngineService::complete_explained(&system, &user, AITaskKind::MeetingEnhancement, &ai_cfg, 2000) => r,
+                () = stop_asked(cancelled) => Err(Some(NOTES_STOPPED.to_string())),
+            };
+            match answer {
+                Ok((md, engine)) if !md.trim().is_empty() => {
+                    // With nothing to cite, a model still puts "[Não informado]" where a moment goes.
+                    let md = without_empty_citations(md.trim());
+                    if let Some(first) = md
+                        .lines()
+                        .map(str::trim)
+                        .find(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("- ["))
+                    {
+                        synth.summary = first.trim_start_matches("- ").trim().chars().take(280).collect();
+                    }
+                    let tasks = extract_markdown_action_items(&md);
+                    if !tasks.is_empty() {
+                        synth.action_items = tasks;
+                    }
+                    synth.enhanced_notes = md;
+                    synth.engine_name = Some(engine);
+                    if crate::meetings::synthesizer::is_placeholder_title(title) && !cancelled.load(Ordering::SeqCst) {
+                        synth.suggested_title = self.suggest_meeting_title(&ai_cfg, &synth.summary, cancelled).await;
+                    }
+                }
+                Err(Some(reason)) => synth.engine_name = Some(format!("{AI_NOTES_FAILED}{reason}")),
+                _ => {}
+            }
+            return synth;
+        }
         // A local model's context is usually small; the cloud ones take an hour or two at once.
         // Longer meetings are noted in parts and joined (meetings::long_notes). Whether it's local
         // is what Auto resolves to, not only the mode picked.
         let caps = AIEngineService::probe_capabilities_cached(&ai_cfg).await;
         let resolved = AIEngineService::resolve(&ai_cfg, &caps, AITaskKind::MeetingEnhancement);
-        let local = resolved.engine_id == "local_ai";
+        let local = as_local || resolved.engine_id == "local_ai";
         // The Entrelinhas' own model: its context is known, and it gets two extra steps (who is
         // who first, and the tasks checked against the transcript after; see meetings::local_notes).
         let builtin = if local { ai_cfg.builtin_ready().cloned() } else { None };
@@ -7695,14 +7770,17 @@ impl AppState {
                 "Resumos das {n} partes de uma reunião, em ordem:\n{}\n\nEscreva 1 ou 2 frases sobre a reunião inteira.",
                 summaries.iter().enumerate().map(|(i, s)| format!("{}. {s}", i + 1)).collect::<Vec<_>>().join("\n")
             );
-            let summary = AIEngineService::complete(
-                "Você resume reuniões em português do Brasil, em 1 ou 2 frases, sem inventar nada.",
-                &asked,
-                AITaskKind::MeetingEnhancement,
-                &ai_cfg,
-                300,
-            )
-            .await
+            // "Parar a IA" here keeps the parts written: the summary is then theirs, joined.
+            let summary = tokio::select! {
+                r = AIEngineService::complete(
+                    "Você resume reuniões em português do Brasil, em 1 ou 2 frases, sem inventar nada.",
+                    &asked,
+                    AITaskKind::MeetingEnhancement,
+                    &ai_cfg,
+                    300,
+                ) => r,
+                () = stop_asked(cancelled) => None,
+            }
             .map(|(s, _)| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| summaries.join(" "));
@@ -7738,17 +7816,9 @@ impl AppState {
             }
             synth.enhanced_notes = trimmed.to_string();
             synth.engine_name = engine_used;
-            if crate::meetings::synthesizer::is_placeholder_title(title) {
-                synth.suggested_title = AIEngineService::complete(
-                    "Você dá nomes curtos a reuniões, em português do Brasil: de 2 a 7 palavras,                      sem aspas, sem ponto final, sem data, só o assunto. Responda só com o nome.",
-                    &format!("Resumo da reunião:
-{}", synth.summary),
-                    AITaskKind::MeetingEnhancement,
-                    &ai_cfg,
-                    40,
-                )
-                .await
-                .and_then(|(t, _)| meeting_title_from_ai(&t));
+            // Stopped by then, the meeting keeps its title.
+            if crate::meetings::synthesizer::is_placeholder_title(title) && !cancelled.load(Ordering::SeqCst) {
+                synth.suggested_title = self.suggest_meeting_title(&ai_cfg, &synth.summary, cancelled).await;
             }
             let parsed_actions = extract_markdown_action_items(trimmed);
             // With no task in the AI's notes, the built-in guesses (every "preciso", "temos que"…)
@@ -7758,6 +7828,28 @@ impl AppState {
             }
         }
         synth
+    }
+
+    /// A short name for a meeting from its summary, or none if the AI gives none or is stopped.
+    async fn suggest_meeting_title(
+        &self,
+        ai_cfg: &AIEngineConfig,
+        summary: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Option<String> {
+        let asked = format!("Resumo da reunião:\n{summary}");
+        tokio::select! {
+            r = AIEngineService::complete(
+                "Você dá nomes curtos a reuniões, em português do Brasil: de 2 a 7 palavras, \
+                 sem aspas, sem ponto final, sem data, só o assunto. Responda só com o nome.",
+                &asked,
+                AITaskKind::MeetingEnhancement,
+                ai_cfg,
+                40,
+            ) => r,
+            () = stop_asked(cancelled) => None,
+        }
+        .and_then(|(t, _)| meeting_title_from_ai(&t))
     }
 
     pub fn synthesize_meeting_notes_sync(
@@ -8790,6 +8882,19 @@ pub fn meeting_notes_system_prompt(template: &str, style: &str, sections: &str) 
     )
 }
 
+/// The ata without the "[Não informado]", "[sem momento]" a model writes where it has no moment
+/// to cite: brackets of a few words with no digit in them. Tasks' "[ ]" and "[x]" stay.
+fn without_empty_citations(md: &str) -> String {
+    static EMPTY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\s?\[[^\[\]\d]{2,30}\](\()?").expect("empty citation regex")
+    });
+    md.lines()
+        // A link's "[text](" stays.
+        .map(|line| EMPTY.replace_all(line, |c: &regex::Captures| if c.get(1).is_some() { c[0].to_string() } else { String::new() }).into_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// A task's "[M:SS]" (or "[H:MM:SS]"): the time it was agreed, taken out of its text.
 fn take_citation(text: &str) -> (String, Option<f64>) {
     let Some(open) = text.rfind('[') else { return (text.to_string(), None) };
@@ -8950,6 +9055,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn an_ata_from_typed_notes_loses_its_empty_citations() {
+        let md = "## Decisões\n- Adiado para abril [Não informado].\n- Custo de [12:05] ficou alto.\n- [ ] Bruno: cronograma\n- [x] Feito\n- Ver [o site](https://exemplo.com) [sem momento]";
+        assert_eq!(
+            without_empty_citations(md),
+            "## Decisões\n- Adiado para abril.\n- Custo de [12:05] ficou alto.\n- [ ] Bruno: cronograma\n- [x] Feito\n- Ver [o site](https://exemplo.com)"
+        );
+    }
 
     #[test]
     fn parses_markdown_action_items_with_owners() {

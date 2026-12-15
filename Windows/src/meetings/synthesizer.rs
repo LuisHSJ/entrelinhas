@@ -75,19 +75,21 @@ pub fn parse_transcript_markdown(
     aliases: &HashMap<String, String>,
 ) -> Vec<MeetingTranscriptLine> {
     let mut results = Vec::new();
-    let mut current_speaker = String::from("Speaker");
+    let mut current_speaker: (Option<String>, String) = (None, String::from("Speaker"));
     let mut current_offset = 0.0;
     let mut has_header = false;
     let mut body_lines: Vec<String> = Vec::new();
 
     let flush = |has_hdr: bool,
-                 spk: &str,
+                 spk: &(Option<String>, String),
                  off: f64,
                  body: &mut Vec<String>,
                  out: &mut Vec<MeetingTranscriptLine>| {
         let joined = body.join(" ").trim().to_string();
         if has_hdr && !joined.is_empty() {
-            let resolved = aliases.get(spk).cloned().unwrap_or_else(|| spk.to_string());
+            let (key, label) = spk;
+            let resolved = crate::meetings::names::alias_for(aliases, key.as_deref(), label)
+                .map_or_else(|| label.to_string(), str::to_string);
             out.push(MeetingTranscriptLine {
                 speaker_label: resolved,
                 text: joined,
@@ -149,7 +151,9 @@ pub fn parse_transcript_markdown(
     results
 }
 
-fn parse_header(line: &str) -> Option<(String, f64)> {
+/// "**Ana** (0:12) <!-- speaker:remote-1 -->": who (its key, if the line has one, and the name
+/// shown) and when.
+fn parse_header(line: &str) -> Option<((Option<String>, String), f64)> {
     let rest = line.strip_prefix("**")?;
     let end_bold = rest.find("**")?;
     let speaker = rest[..end_bold].trim();
@@ -161,7 +165,12 @@ fn parse_header(line: &str) -> Option<(String, f64)> {
     if speaker.is_empty() {
         return None;
     }
-    Some((speaker.to_string(), secs))
+    // The same as the screen reads it (parseTranscript in MeetingDetail.tsx).
+    let key = after
+        .split_once("speaker:")
+        .map(|(_, k)| k.chars().take_while(|c| !c.is_whitespace() && *c != '>').collect::<String>())
+        .filter(|k| !k.is_empty());
+    Some(((key, speaker.to_string()), secs))
 }
 
 fn parse_timestamp_secs(ts: &str) -> Option<f64> {
@@ -330,6 +339,18 @@ mod tests {
         assert!(synth.enhanced_notes.contains("## Decisões"));
         assert_eq!(synth.action_items.len(), 1);
         assert_eq!(synth.action_items[0].due.as_deref(), Some("tomorrow"));
+    }
+
+    #[test]
+    fn a_renamed_voice_is_read_by_its_key() {
+        let md = "**Participante 2** (0:10) <!-- speaker:remote-2 -->\nBom dia.\n\n**Participante 3** (0:20) <!-- speaker:remote-3 -->\nOi.";
+        let mut aliases = HashMap::new();
+        aliases.insert("remote-2".into(), "Ana".into());
+        let lines = parse_transcript_markdown(md, &aliases);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].speaker_label, "Ana");
+        assert_eq!(lines[1].speaker_label, "Participante 3");
+        assert_eq!(lines[1].offset_seconds, 20.0);
     }
 
     #[test]

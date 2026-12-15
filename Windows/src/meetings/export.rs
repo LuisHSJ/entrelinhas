@@ -465,12 +465,9 @@ fn turns(markdown: &str, m: &MeetingRecord, me: Option<&str>) -> Vec<Turn> {
         }
         if let Some(head) = TURN.captures(line) {
             let label = head[1].trim();
-            let alias = head
-                .get(3)
-                .and_then(|k| m.speaker_aliases.get(k.as_str()))
-                .or_else(|| m.speaker_aliases.get(label));
+            let alias = crate::meetings::names::alias_for(&m.speaker_aliases, head.get(3).map(|k| k.as_str()), label);
             let speaker = match (alias, me) {
-                (Some(alias), _) => alias.trim(),
+                (Some(alias), _) => alias,
                 (None, Some(name)) if label == "Você" => name,
                 _ => label,
             };

@@ -639,10 +639,15 @@ pub async fn handle(
                 .get_meeting(&id)?
                 .ok_or_else(|| BridgeError::new("Reunião não encontrada"))?;
             let trimmed = label.trim();
+            let was = crate::meetings::names::shown_name(&rec, &key);
             if trimmed.is_empty() {
                 rec.speaker_aliases.remove(&key);
             } else {
-                rec.speaker_aliases.insert(key, trimmed.to_string());
+                rec.speaker_aliases.insert(key.clone(), trimmed.to_string());
+            }
+            // The ata and its tasks were written with the old name: they get the new one too.
+            if let (Some(was), Some(now)) = (was, crate::meetings::names::shown_name(&rec, &key)) {
+                crate::meetings::names::rename_in_notes(&mut rec, &was, &now);
             }
             state.store.insert_meeting(&rec)?;
             let _ = state.archive.write_meeting(&rec);

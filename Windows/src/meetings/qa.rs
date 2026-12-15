@@ -201,6 +201,9 @@ const COMMON_WORDS: &[&str] = &[
     "ser", "sao", "era", "esta", "estao", "tem", "teve", "ter", "houve", "sobre", "mais", "muito", "nao", "sim", "seu", "sua", "seus",
     "suas", "reuniao", "falou", "falaram", "disse", "disseram", "algum", "alguma", "alguem", "the", "and", "what", "who", "when", "was",
     "were", "did", "does", "about", "meeting",
+    // Where in the meeting, not what about (see ask::position).
+    "ultimo", "ultima", "ultimos", "ultimas", "inicio", "comeco", "fim", "final", "primeiro", "primeira", "assunto", "assuntos", "tema",
+    "temas", "topico", "topicos", "last", "first", "beginning", "end",
 ];
 
 /// The start of a word, enough to meet its other forms (decidir, decidiu, decidido).

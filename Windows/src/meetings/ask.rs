@@ -38,7 +38,7 @@ pub fn request(question: &str, recipe: Option<MeetingAskRecipe>, ctx: &MeetingQA
         out.push_str("\nTranscrição (momento, quem fala e o que disse):\n");
         ctx.transcript_lines.iter().for_each(|l| out.push_str(&entry(l)));
     } else {
-        let ata = head(ctx.enhanced_notes.as_deref().unwrap_or("").trim(), room / 2);
+        let ata = shorten(ctx.enhanced_notes.as_deref().unwrap_or("").trim(), room / 2);
         out.push_str(
             "\nA reunião é longa: abaixo não está a conversa inteira, só os trechos mais ligados à pergunta. \
              \"(…)\" marca onde falas foram puladas.\n",
@@ -68,6 +68,23 @@ fn pick(question: &str, recipe: Option<MeetingAskRecipe>, ctx: &MeetingQAContext
             picked.insert(i);
         }
     };
+    // "O último assunto", "no início": that end of the meeting first, up to a third of the room.
+    let mut stretch = Vec::new();
+    if let Some(at) = position(question) {
+        let order: Box<dyn Iterator<Item = usize>> = match at {
+            Position::Start => Box::new(0..lines.len()),
+            Position::End => Box::new((0..lines.len()).rev()),
+        };
+        let mut used = 0;
+        for i in order {
+            used += cost(i);
+            if used > room / 3 {
+                break;
+            }
+            stretch.push(i);
+        }
+    }
+    stretch.into_iter().for_each(|i| add(i, &mut picked));
     let ranked = rank(question, recipe, lines);
     for &i in &ranked {
         add(i, &mut picked);
@@ -102,6 +119,88 @@ fn excerpts(lines: &[MeetingTranscriptLine], picked: &BTreeSet<usize>) -> String
         out.push_str(GAP);
     }
     out
+}
+
+/// Which end of the meeting a question is about, if it says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Position {
+    Start,
+    End,
+}
+
+fn position(question: &str) -> Option<Position> {
+    let q = format!(" {} ", crate::db::fold_text(question));
+    const END: &[&str] = &[
+        " ultim", " por ultimo", " no final", " do final", " ao final", " final da reuniao", " no fim", " do fim", " ao fim",
+        " fim da reuniao", " encerr", " terminou", " termino da", " fechamento", " last ", " at the end", " in the end",
+    ];
+    const START: &[&str] = &[
+        " no inicio", " do inicio", " ao inicio", " inicio da reuniao", " no comeco", " do comeco", " comecou", " comeco da reuniao",
+        " abertura", " abriu", " primeiro assunto", " primeiro tema", " primeiro topico", " primeiro ponto", " primeira coisa",
+        " primeiros minutos", " beginning", " at the start", " first topic",
+    ];
+    if END.iter().any(|w| q.contains(w)) {
+        Some(Position::End)
+    } else if START.iter().any(|w| q.contains(w)) {
+        Some(Position::Start)
+    } else {
+        None
+    }
+}
+
+/// The ata in at most about `max` bytes, every heading kept: each subject still shows, the last
+/// ones too, with its first lines. Lines go one per section in turn, so none takes them all.
+fn shorten(ata: &str, max: usize) -> String {
+    if ata.len() <= max {
+        return ata.to_string();
+    }
+    // The text before the first heading (the summary) is a section of its own.
+    let mut sections: Vec<(Option<&str>, Vec<&str>)> = vec![(None, Vec::new())];
+    for line in ata.lines() {
+        if line.trim_start().starts_with('#') {
+            sections.push((Some(line), Vec::new()));
+        } else if !line.trim().is_empty() {
+            sections.last_mut().map(|s| s.1.push(line));
+        }
+    }
+    // Each heading with the blank line before it, and each section with room for its "(…)".
+    let headings: usize = sections.iter().map(|s| s.0.map_or(0, |h| h.len() + 2) + GAP.len()).sum();
+    if headings > max {
+        return head(ata, max).to_string();
+    }
+    let mut left = max - headings;
+    let mut kept = vec![0usize; sections.len()];
+    loop {
+        let mut more = false;
+        for (k, (_, body)) in sections.iter().enumerate() {
+            if let Some(line) = body.get(kept[k]).filter(|l| l.len() + 1 <= left) {
+                left -= line.len() + 1;
+                kept[k] += 1;
+                more = true;
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+    let mut out = String::new();
+    for (k, (heading, body)) in sections.iter().enumerate() {
+        if let Some(h) = heading {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(h);
+            out.push('\n');
+        }
+        for line in &body[..kept[k]] {
+            out.push_str(line);
+            out.push('\n');
+        }
+        if kept[k] < body.len() {
+            out.push_str(GAP);
+        }
+    }
+    out.trim_end().to_string()
 }
 
 /// The start of `text`, whole lines, at most `max` bytes.
@@ -209,6 +308,42 @@ mod tests {
         let ctx = meeting(1000);
         let picked = pick("", Some(MeetingAskRecipe::WhatDidIMiss), &ctx, 4_000, false);
         assert!(picked.contains(&999) && picked.first() > Some(&900), "{picked:?}");
+    }
+
+    #[test]
+    fn position_words_are_understood() {
+        assert_eq!(position("Qual foi o último assunto?"), Some(Position::End));
+        assert_eq!(position("O que ficou combinado no final?"), Some(Position::End));
+        assert_eq!(position("Como a reunião terminou?"), Some(Position::End));
+        assert_eq!(position("O que foi falado no início?"), Some(Position::Start));
+        assert_eq!(position("Qual foi o primeiro assunto?"), Some(Position::Start));
+        assert_eq!(position("Qual foi o orçamento?"), None);
+        assert_eq!(position("Qual o valor final da obra?"), None);
+    }
+
+    #[test]
+    fn the_last_subject_sends_the_end_of_the_meeting() {
+        let ctx = meeting(1000);
+        let picked = pick("Qual foi o último assunto?", None, &ctx, 4_000, false);
+        assert!(picked.contains(&999) && picked.contains(&990), "{picked:?}");
+        let picked = pick("O que foi falado no começo?", None, &ctx, 4_000, false);
+        assert!(picked.contains(&0) && picked.contains(&10), "{picked:?}");
+    }
+
+    #[test]
+    fn a_long_ata_keeps_every_heading() {
+        let mut ata = String::from("Resumo da reunião.\n");
+        for k in 0..30 {
+            ata.push_str(&format!("\n## Assunto {k}\n"));
+            for j in 0..10 {
+                ata.push_str(&format!("- Ponto {j} do assunto {k}, com bastante detalhe para ocupar espaço.\n"));
+            }
+        }
+        let short = shorten(&ata, 3_000);
+        assert!(short.len() <= 3_000, "{}", short.len());
+        assert!((0..30).all(|k| short.contains(&format!("## Assunto {k}\n"))), "{short}");
+        assert!(short.contains("- Ponto 0 do assunto 29") && short.starts_with("Resumo da reunião."), "{short}");
+        assert_eq!(shorten("## A\n- b", 100), "## A\n- b");
     }
 
     #[test]

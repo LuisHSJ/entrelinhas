@@ -235,6 +235,8 @@ impl MeetingRecord {
         } else {
             self.transcript_md.clone()
         };
+        // With the names the user gave the voices (the screen shows it as it comes).
+        let transcript = transcript.map(|md| crate::meetings::names::transcript_with_names(&md, &self.speaker_aliases));
         let can_open_in_google = self
             .calendar_account
             .as_deref()
