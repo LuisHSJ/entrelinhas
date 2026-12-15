@@ -1,0 +1,5 @@
+# Unit tests run one at a time. Run in parallel, the test binary dies with an access
+# violation every few runs (about 1 in 6); one at a time it did not in 25 runs. Which tests
+# collide is not known yet. Costs about 12 s per run. Override with `-- --test-threads=N`.
+[env]
+RUST_TEST_THREADS = "1"

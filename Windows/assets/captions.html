@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Legendas</title>
+<style>
+  /* Same tokens as the dictation indicator (indicator.html): Fluent glass, 4px controls,
+     8px overlays, Segoe UI Variable. Keep the two in step. */
+  :root {
+    --glass-hi: rgba(17, 17, 17, .94); /* the stronger glass: the WebView cannot blur the desktop, and this is text to read */
+    --edge: rgba(255, 255, 255, .11);
+    --ink: #efefef;
+    --ink-2: rgba(239, 239, 239, .74);
+    --ink-3: rgba(239, 239, 239, .50);
+    --warn: #efefef;
+    --shadow: 0 8px 16px rgba(0, 0, 0, .36), 0 0 2px rgba(0, 0, 0, .24);
+    --r-ctl: 4px;
+    --r-ovl: 8px;
+    --ease: cubic-bezier(.2, 0, 0, 1);
+    --font: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+    --size: 18px; --line: 24px;
+    color-scheme: dark;
+  }
+  html, body { margin: 0; height: 100%; background: transparent !important; overflow: hidden; user-select: none; }
+  body { font-family: var(--font); color: var(--ink); }
+  .bar {
+    position: fixed; inset: 0; box-sizing: border-box;
+    background: var(--glass-hi); border: 1px solid var(--edge); border-radius: var(--r-ovl);
+    -webkit-backdrop-filter: blur(24px) saturate(1.5); backdrop-filter: blur(24px) saturate(1.5);
+    padding: 14px 72px 14px 18px; /* 14+14+2 border = the 30 px bar_height() adds */
+  }
+  .text {
+    position: relative; height: calc(var(--line) * 2); overflow: hidden;
+    font-size: var(--size); line-height: var(--line); font-weight: 600;
+  }
+  .stack { position: absolute; left: 0; right: 0; bottom: 0; will-change: transform; }
+  .row { height: var(--line); white-space: pre; overflow: hidden; }
+  .tail { color: var(--ink-3); }
+  .note { color: var(--ink-3); font-weight: 400; }
+  .error::before { content: ""; display: inline-block; width: 1em; height: 1em; margin-right: .4em; vertical-align: -.14em; background: currentColor;
+    -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 2.2 14.3 13.3H1.7Z'/%3E%3Cpath d='M8 6.6v3.2M8 11.6v.1'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 2.2 14.3 13.3H1.7Z'/%3E%3Cpath d='M8 6.6v3.2M8 11.6v.1'/%3E%3C/svg%3E") center / contain no-repeat; }
+  .error { color: var(--warn); font-weight: 400; white-space: normal; line-height: 1.35; font-size: min(var(--size), 14px); }
+  .failed { display: flex; align-items: center; gap: 12px; }
+  .failed .error { flex: 1; min-width: 0; }
+  .retry {
+    all: unset; flex: none; height: 24px; padding: 0 10px; border-radius: var(--r-ctl);
+    font: 600 12px var(--font); color: var(--ink); background: rgba(255, 255, 255, .10); cursor: pointer;
+    transition: background .12s var(--ease);
+  }
+  .retry:hover { background: rgba(255, 255, 255, .18); }
+  .retry:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+  .controls {
+    position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+    display: grid; grid-template-columns: repeat(2, 24px); gap: 4px;
+  }
+  .controls button {
+    all: unset; width: 24px; height: 24px; border-radius: var(--r-ctl);
+    display: grid; place-items: center; color: var(--ink-2); cursor: pointer;
+    font: 600 11px var(--font); background: rgba(255, 255, 255, .06);
+    transition: background .12s var(--ease), color .12s var(--ease);
+  }
+  .controls button:hover { background: rgba(255, 255, 255, .14); color: var(--ink); }
+  .controls button:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+  .controls .close { grid-column: span 2; width: auto; background: transparent; }
+  .controls .close:hover { background: rgba(255, 255, 255, .12); }
+  .grip { position: absolute; top: 0; bottom: 0; width: 7px; cursor: ew-resize; }
+  .grip.w { left: 0; } .grip.e { right: 0; }
+</style>
+</head>
+<body>
+<div class="bar" id="bar">
+  <div class="text" id="text"><div class="stack" id="stack"></div></div>
+  <div class="controls" id="controls">
+    <button type="button" data-act="smaller" aria-label="Letra menor">A−</button>
+    <button type="button" data-act="bigger" aria-label="Letra maior">A+</button>
+    <button type="button" class="close" data-act="close" aria-label="Parar as legendas">
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 1l8 8M9 1L1 9" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+  <div class="grip w" data-grip="resizeWest"></div>
+  <div class="grip e" data-grip="resizeEast"></div>
+</div>
+<script>
+(function () {
+  "use strict";
+  // Roll-up captions, as on live TV (ported from the old Entrelinhas' CaptionRoll): one running
+  // text written at the end of the bottom line; when that line is full the next starts under it
+  // and everything glides up one line. A line already written never changes; only the tail
+  // (words not confirmed yet, dimmer) may change, at the end of the text.
+  var LINES = 2;
+  var post = function (msg) { try { window.ipc.postMessage(JSON.stringify(msg)); } catch (_) {} };
+  var textBox = document.getElementById("text");
+  var stack = document.getElementById("stack");
+  var canvas = document.createElement("canvas").getContext("2d");
+
+  var size = 18, lineH = 24;
+  var done = [], written = 0, open = "", tail = "", kept = "", end = 0, drawn = -1;
+  var mode = "text"; // "text" | "note" | "error"
+
+  var family = getComputedStyle(document.documentElement).getPropertyValue("--font");
+  function font() { return "600 " + size + "px " + family; }
+  function measure(t) { canvas.font = font(); return canvas.measureText(t).width; }
+  function room() { return textBox.clientWidth - 2; }
+
+  function brk(text, max) {
+    var best = 0;
+    for (var i = text.indexOf(" "); i > 0; i = text.indexOf(" ", i + 1)) {
+      if (measure(text.slice(0, i)) > max) break;
+      best = i;
+    }
+    if (best > 0) return best;
+    var n = 1;
+    while (n < text.length && measure(text.slice(0, n + 1)) <= max) n++;
+    return n;
+  }
+
+  function fill() {
+    var max = room();
+    if (max <= 0) return;
+    while (open.length > 0 && measure(open) > max) {
+      var cut = brk(open, max);
+      done.push(open.slice(0, cut));
+      written++;
+      open = open.slice(cut).replace(/^\s+/, "");
+    }
+    if (done.length > LINES + 4) done.splice(0, done.length - LINES - 4);
+  }
+
+  function write(text) {
+    if (!text) return;
+    kept += text;
+    if (kept.length > 2400) kept = kept.slice(-1200);
+    open = open.length === 0 ? text.replace(/^\s+/, "") : open + text;
+    fill();
+  }
+
+  function reset() { done = []; written = 0; open = ""; kept = ""; drawn = -1; }
+
+  function rewrap() {
+    done = []; written = 0; open = kept.replace(/^\s+/, ""); drawn = -1;
+    fill();
+    draw();
+  }
+
+  function show(flow) {
+    var had = end - flow.start;
+    var continues = had >= 0 && had <= flow.text.length && had <= kept.length &&
+      kept.slice(kept.length - had) === flow.text.slice(0, had);
+    if (continues) write(flow.text.slice(had));
+    else { reset(); write(flow.text); }
+    end = flow.start + flow.text.length;
+    tail = flow.tail || "";
+    draw();
+  }
+
+  function row(settled, unsure) {
+    var div = document.createElement("div");
+    div.className = "row";
+    if (settled) div.appendChild(document.createTextNode(settled));
+    if (unsure) {
+      var span = document.createElement("span");
+      span.className = "tail";
+      span.textContent = unsure;
+      div.appendChild(span);
+    }
+    return div;
+  }
+
+  function draw() {
+    var rows = done.map(function (l) { return [l, ""]; });
+    var rest = open + (open.length === 0 ? tail.replace(/^\s+/, "") : tail);
+    var settled = open.length;
+    var max = room();
+    while (max > 0 && rest.length > 0 && measure(rest) > max) {
+      var cut = brk(rest, max);
+      var s = Math.min(settled, cut);
+      rows.push([rest.slice(0, s), rest.slice(s, cut)]);
+      var skip = cut;
+      while (skip < rest.length && rest[skip] === " ") skip++;
+      rest = rest.slice(skip);
+      settled = Math.max(0, settled - skip);
+    }
+    if (rest.length > 0) rows.push([rest.slice(0, settled), rest.slice(settled)]);
+    var total = written - done.length + rows.length;
+
+    stack.textContent = "";
+    rows.slice(-(LINES + 1)).forEach(function (r) { stack.appendChild(row(r[0], r[1])); });
+
+    // A new line slides the roll up, unless Windows asks for less motion (then it just appears).
+    var calm = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!calm && drawn >= 0 && total === drawn + 1) {
+      stack.style.transition = "none";
+      stack.style.transform = "translateY(" + lineH + "px)";
+      void stack.offsetHeight;
+      stack.style.transition = "transform 220ms cubic-bezier(0.33, 1, 0.68, 1)";
+      stack.style.transform = "translateY(0)";
+    } else if (total !== drawn) {
+      stack.style.transition = "none";
+      stack.style.transform = "translateY(0)";
+    }
+    drawn = total;
+  }
+
+  function message(text, cls) {
+    stack.style.transition = "none";
+    stack.style.transform = "translateY(0)";
+    stack.textContent = "";
+    var div = document.createElement("div");
+    div.className = cls;
+    div.textContent = text;
+    stack.appendChild(div);
+    drawn = -1;
+    return div;
+  }
+
+  // The error, with a button to start again.
+  function failed(text) {
+    var line = message("", "failed");
+    var why = document.createElement("div");
+    why.className = "error";
+    why.textContent = text;
+    var again = document.createElement("button");
+    again.type = "button";
+    again.className = "retry";
+    again.setAttribute("data-act", "restart");
+    again.textContent = "Tentar de novo";
+    line.appendChild(why);
+    line.appendChild(again);
+  }
+
+  function setSize(px) {
+    if (!px || px === size) return false;
+    size = px;
+    lineH = Math.round(size * 1.35);
+    document.documentElement.style.setProperty("--size", size + "px");
+    document.documentElement.style.setProperty("--line", lineH + "px");
+    return true;
+  }
+
+  window.__captions = function (state) {
+    var resized = setSize(state.textSize);
+    var flow = state.flow || { start: 0, text: "", tail: "" };
+    if (state.error) {
+      mode = "error";
+      reset(); end = 0;
+      failed(state.error);
+      return;
+    }
+    if (state.paused || (!flow.text && !flow.tail)) {
+      if (mode !== "note") { reset(); end = 0; }
+      mode = "note";
+      message(!state.running ? "Legendas paradas."
+        : state.paused ? "Em pausa enquanto nada toca. Volta quando houver som."
+        : "Ouvindo o áudio do computador…", "note");
+      return;
+    }
+    if (mode !== "text") { mode = "text"; reset(); end = 0; }
+    if (resized) { show(flow); rewrap(); } else show(flow);
+  };
+
+  document.getElementById("bar").addEventListener("click", function (e) {
+    var b = e.target.closest("button[data-act]");
+    if (b) post({ action: b.getAttribute("data-act") });
+  });
+  document.getElementById("bar").addEventListener("mousedown", function (e) {
+    if (e.button !== 0 || e.target.closest("button")) return;
+    var grip = e.target.getAttribute && e.target.getAttribute("data-grip");
+    post({ action: grip || "drag" });
+  });
+  window.addEventListener("resize", function () { if (mode === "text") rewrap(); });
+  post({ action: "ready" });
+})();
+</script>
+</body>
+</html>

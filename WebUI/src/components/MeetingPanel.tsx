@@ -1,0 +1,442 @@
+import { useEffect, useRef, useState } from "react";
+import { Menu } from "@base-ui/react/menu";
+import type { AskAnswer, AskRecipe } from "../bridge";
+import { call, onPush } from "../bridge";
+import { autoStopHeadline, autoStopLeft, clock, eventStatus, liveElapsed, notesDraft, relative, useMeetings } from "../meetings";
+import { isWindowsPlatform } from "../platform";
+import { AIActivityBanner, AIStatusPill } from "./AIStatusPill";
+import { BrandMark } from "./AppLogo";
+import { Icons } from "./Icons";
+import { micDescription, shortMicName } from "../micLabel";
+
+// The meeting, opened up: what's happening, the one action that matters,
+// your notes, and what's next today. Used as the window's right side panel
+// and as the floating companion's panel mode.
+
+export function Notes({ initial, disabled, session }: { initial: string; disabled: boolean; session: string | null }) {
+  const [text, setText] = useState(initial);
+  const ref = useRef<HTMLTextAreaElement>(null);
+  // Swift's copy is the shared one (the main window and the floating panel
+  // both edit it). Follow it whenever this editor isn't being typed in and has
+  // nothing unsent, so an edit made in the other window is never overwritten.
+  useEffect(() => {
+    const typingHere = document.activeElement === ref.current && notesDraft.pending;
+    if (!typingHere) setText(initial);
+  }, [initial]);
+  useEffect(() => () => { notesDraft.flush(); }, []);
+  const edit = (value: string) => {
+    setText(value);
+    notesDraft.set(value, session);
+  };
+  return (
+    <textarea
+      ref={ref}
+      onBlur={() => { notesDraft.flush(); }}
+      className="mp-notes"
+      value={text}
+      disabled={disabled}
+      placeholder={disabled ? "A ata abre quando a gravação começar" : "Decisões, próximos passos, nomes…"}
+      onChange={(e) => edit(e.target.value)}
+      aria-label="Ata da reunião"
+    />
+  );
+}
+
+const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+/** Live Ask: #129's on-device Q&A over the live transcript, notes and bookmarks. Answers sit in cards with their sources. */
+function LiveAsk() {
+  const [recipes, setRecipes] = useState<AskRecipe[]>([]);
+  const [answers, setAnswers] = useState<AskAnswer[]>([]);
+  const [q, setQ] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const refresh = () => {
+      call("meetings.recipes").then(setRecipes).catch(() => undefined);
+    };
+    refresh();
+    return onPush((e) => {
+      if (e.name === "meeting.changed") refresh();
+    });
+  }, []);
+  const ask = async (params: { question?: string; recipe?: string }) => {
+    setBusy(true); setError(null);
+    try { const a = await call("meetings.ask", params); setAnswers((xs) => [a, ...xs]); setQ(""); }
+    catch (e) { setError(e instanceof Error ? e.message : String(e)); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="mp-sec">
+      <span className="eyebrow">Perguntar</span>
+      <div className="ask-recipes">
+        {recipes.map((r) => <button key={r.id} className="mc-btn" disabled={busy} onClick={() => ask({ recipe: r.id })}>{r.title}</button>)}
+      </div>
+      <form className="ask-form" onSubmit={(e) => { e.preventDefault(); if (q.trim()) ask({ question: q }); }}>
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="O que a Sara disse sobre o preço?" aria-label="Pergunte sobre esta reunião" disabled={busy} />
+        <button className="btn p sm" type="submit" disabled={busy || !q.trim()}>{busy ? "…" : "Perguntar"}</button>
+      </form>
+      {error && <p className="field-err" role="alert">{error}</p>}
+      <div className="ask-answers" aria-live="polite">
+        {answers.map((a, i) => (
+          <article key={answers.length - i} className="ask-card">
+            <h3>{a.question}{a.engine && <span className="ask-engine" title={`Respondido por ${a.engine}`}><span className="sr-only">Respondido por </span>{a.engine}</span>}</h3>
+            <p>{a.answer}</p>
+            {a.citations.length > 0 && (
+              <ul className="ask-cites">
+                {a.citations.map((c, j) => <li key={j}><span className="mono">{mmss(c.seconds)}</span> {c.speaker}: “{c.excerpt}”</li>)}
+              </ul>
+            )}
+          </article>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Which mic the meeting records, switchable mid-meeting. */
+export function MicPicker({ side = "bottom" }: { side?: "top" | "bottom" } = {}) {
+  const { data, selectMic } = useMeetings();
+  const live = data?.live;
+  if (!live?.micName) return null;
+  const mics = live.mics ?? [];
+  const isAuto = !live.micUid;
+  const activeMicUid = live.activeMicUid ?? live.micUid ?? null;
+  const detectedName = (activeMicUid ? mics.find((m) => m.uid === activeMicUid)?.name : null) ?? live.micName;
+  const heard = micDescription(live.micName, live.systemAudio) ?? live.micName;
+  const triggerLabel = isAuto
+    ? `Microfone: Automático (detectado: ${heard}). Trocar microfone`
+    : `Microfone: ${heard}. Trocar microfone`;
+  return (
+    <Menu.Root>
+      <Menu.Trigger className="mp-mic" aria-label={triggerLabel} title={isAuto ? `Automático (detectado): ${heard}` : heard}>
+        <Icons.dictation />
+        <span className="ttl">{shortMicName(live.micName) ?? live.micName}</span>
+        {live.systemAudio && <Icons.speaker />}
+        {isAuto && <span className="mp-mic-auto">Auto</span>}
+        <Icons.chevDown />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner side={side} align="start" sideOffset={4} collisionPadding={8}>
+          <Menu.Popup className="menu">
+            <Menu.Group>
+              <Menu.GroupLabel className="menu-label">Microfone da reunião</Menu.GroupLabel>
+              <Menu.RadioGroup value={live.micUid ?? ""} onValueChange={(v: string) => selectMic(v || null)}>
+                <Menu.RadioItem value="" className="mi" closeOnClick>
+                  <span className="mi-check" aria-hidden="true">{isAuto && <Icons.check />}</span>
+                  <span>Automático (detectado)</span>
+                  {detectedName && <small>{detectedName}</small>}
+                </Menu.RadioItem>
+                {mics.map((m) => {
+                  const isActivePhysical = activeMicUid === m.uid;
+                  return (
+                    <Menu.RadioItem key={m.uid} value={m.uid} className="mi" closeOnClick>
+                      <span className="mi-check" aria-hidden="true">{live.micUid === m.uid && <Icons.check />}</span>
+                      <span>{m.name}</span>
+                      {isAuto && isActivePhysical && <small>Em uso</small>}
+                    </Menu.RadioItem>
+                  );
+                })}
+              </Menu.RadioGroup>
+            </Menu.Group>
+            <Menu.Separator className="msep" />
+            <Menu.Item className="mi" onClick={() => call("meetings.audioSettings")}><span className="mi-check" aria-hidden="true" />Configurações de áudio…</Menu.Item>
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}
+
+export function MeetingPanel({ onClose, onMini, onOpenMcp, onOpenAISettings, floating = false }: { onClose: () => void; onMini?: () => void; onOpenMcp?: () => void; onOpenAISettings?: () => void; floating?: boolean }) {
+  const { data, busy, actionError, now, recording, focus, focusStatus, record, continueMeeting, stop, join, dismiss, startRoom, togglePause, bookmark, keepRecording, applyToday } = useMeetings();
+  const [marked, setMarked] = useState(false);
+  useEffect(() => { if (!marked) return; const id = setTimeout(() => setMarked(false), 1600); return () => clearTimeout(id); }, [marked]);
+  if (!data) return <aside className="mp" />;
+  const live = data.live;
+  const title = live?.title ?? focus?.title ?? "Reunião";
+  const source = focus?.url ? { url: focus.url } : { appName: live?.appName ?? null };
+  const later = data.events.filter((e) => e.id !== focus?.id && eventStatus(e, now) !== "past");
+
+  let state: React.ReactNode;
+  if (recording && live) {
+    state = <><span className={"mc-rec" + (live.paused ? " paused" : "")} aria-hidden="true" /><span className="mp-time">{liveElapsed(live, now)}</span>{live.paused && <span className="mp-dim">Pausada</span>}<MicPicker /></>;
+  } else if (live?.phase === "processing") {
+    state = <><span className="mc-dots"><i /><i /><i /></span><span className="mp-dim">Escrevendo a ata</span></>;
+  } else if (live?.phase === "error") {
+    state = <span className="mp-dim">{isWindowsPlatform() ? "A transcrição falhou" : "A gravação falhou"}</span>;
+  } else if (live?.phase === "detecting") {
+    state = live.continuingMeetingId && !isWindowsPlatform()
+      ? <span className="mp-dim">Retomada: “{live.continuingMeetingTitle ?? title}”</span>
+      : <span className="mp-dim">Reunião detectada{live.appName ? ` no ${live.appName}` : ""}</span>;
+  } else if (focus) {
+    state = <span className="mp-dim">{focusStatus === "now" ? "Em andamento" : focusStatus === "soon" ? `Começa ${relative(focus, now)}` : `Começa às ${relative(focus, now)}`} · {clock(focus.start)}–{clock(focus.end)}</span>;
+  }
+
+  return (
+    <aside className={"mp" + (floating ? " floating" : "")} aria-label="Reunião">
+      <header className="mp-h" data-drag>
+        <span className="eyebrow">{recording ? "Gravando" : live?.phase === "processing" ? "Processando" : "Reunião"}</span>
+        <span className="mp-h-a">
+          <AIStatusPill
+            compact
+            readOnly={floating}
+            overrideLabel={floating ? (live?.aiEngineLabel ?? null) : null}
+            overrideEngineId={floating ? (live?.aiEngineId ?? null) : null}
+            onOpenSettings={floating ? undefined : onOpenAISettings}
+          />
+          {!floating && onOpenMcp && (
+            <button className="btn g sm icon" onClick={onOpenMcp} aria-label="Conectar apps de IA" data-tip="Conectar apps de IA">
+              <Icons.mcp />
+            </button>
+          )}
+          {onMini && <button className="btn g sm icon" onClick={onMini} aria-label="Encaixar na borda da tela"><Icons.mini /></button>}
+          <button className="btn g sm icon" onClick={onClose} aria-label="Fechar painel"><Icons.x /></button>
+        </span>
+      </header>
+
+      <div className="mp-body">
+        <div className="mp-title">
+          <span className="mp-logo"><BrandMark source={source} size={20} fallback={<Icons.meeting />} /></span>
+          <h2 className="h2">{title}</h2>
+        </div>
+        <div className="mp-state">{state}</div>
+
+        <div className="mp-actions">
+          {recording
+            ? <>
+                <button className="btn p" onClick={stop} disabled={busy}><span className="mp-sq" />Parar</button>
+                <button className="btn s" onClick={togglePause} disabled={busy}>{live?.paused ? <><Icons.play />Retomar</> : <><Icons.pause />Pausar</>}</button>
+                <button className="btn s icon mp-mark" onClick={async () => setMarked(await bookmark())} disabled={live?.paused} aria-label="Marcar este momento" title="Marcar este momento">
+                  {marked ? <Icons.check /> : <Icons.bookmark />}
+                </button>
+                <span className="sr-only" role="status">{marked ? "Marcador adicionado" : ""}</span>
+              </>
+            : live?.phase === "error"
+              ? <>
+                  <button className="btn p" onClick={keepRecording} disabled={busy}>{isWindowsPlatform() ? "Refazer a transcrição" : "Tentar de novo"}</button>
+                  <button className="btn g" onClick={dismiss} disabled={busy}>Dispensar</button>
+                </>
+            : live?.phase === "detecting"
+              ? live.continuingMeetingId && !isWindowsPlatform()
+                ? <>
+                    <button className="btn p" onClick={() => continueMeeting(live.continuingMeetingId!)} disabled={busy}><span className="mp-dot" />Continuar</button>
+                    <button className="btn s" onClick={() => record(undefined, { forceNew: true })} disabled={busy}>Nova gravação</button>
+                    {live.canStartRoomMode && <button className="btn s" onClick={startRoom} disabled={busy} title="Reunião presencial: grava só o microfone">Só microfone</button>}
+                    <button className="btn g" onClick={dismiss} disabled={busy}>Agora não</button>
+                  </>
+                : <>
+                    <button className="btn p" onClick={() => record()} disabled={busy}><span className="mp-dot" />Gravar</button>
+                    {live.canStartRoomMode && <button className="btn s" onClick={startRoom} disabled={busy} title="Reunião presencial: grava só o microfone">Só microfone</button>}
+                    <button className="btn g" onClick={dismiss} disabled={busy}>Agora não</button>
+                  </>
+            : live?.phase === "saved" && live.savedMeetingId && !isWindowsPlatform()
+              ? <>
+                  <button className="btn p" onClick={() => continueMeeting(live.savedMeetingId!)} disabled={busy}><span className="mp-dot" />Continuar</button>
+                  <button className="btn s" onClick={() => record(focus?.id, { forceNew: true })} disabled={busy}>Nova</button>
+                </>
+              : live?.phase !== "processing" && (
+                  focus?.recordedMeetingId && !isWindowsPlatform()
+                    ? <>
+                        <button className="btn p" onClick={() => continueMeeting(focus.recordedMeetingId!)} disabled={busy}><span className="mp-dot" />Continuar</button>
+                        <button className="btn s" onClick={() => record(focus.id, { forceNew: true })} disabled={busy}>Nova gravação</button>
+                      </>
+                    : <button className="btn p" onClick={() => record(focus?.id, !focus?.id && data.recentContinuable ? { forceNew: true } : undefined)} disabled={busy}><span className="mp-dot" />Gravar</button>
+                )}
+          {focus?.url && !recording && live?.phase !== "processing" && live?.phase !== "detecting" && live?.phase !== "error" && <button className="btn s" onClick={() => join(focus.id)}>Entrar</button>}
+        </div>
+
+        {actionError && <p className="mp-alert" role="alert">{actionError}</p>}
+
+        {!live && data.recentContinuable && !isWindowsPlatform() && (
+          <div className="mp-alert mp-continue-bar" role="region" aria-label="Continuar reunião recente">
+            <span className="ttl">
+              {data.recentContinuable.interrupted ? "Interrompida: " : "Recente: "}
+              <b>{data.recentContinuable.title}</b>
+            </span>
+            <button className="btn s sm" onClick={() => continueMeeting(data.recentContinuable!.id)} disabled={busy}>
+              <span className="mp-dot" aria-hidden="true" />Continuar
+            </button>
+          </div>
+        )}
+
+        {recording && autoStopLeft(live, now) != null && (
+          <div className="mp-alert mp-autostop" role="status">
+            <span>{autoStopHeadline(live)}. A gravação para em <b className="mp-count">{autoStopLeft(live, now)}s</b>.</span>
+            <button className="btn s sm" onClick={keepRecording} disabled={busy}>Continuar gravando</button>
+          </div>
+        )}
+        {live?.phase === "saved" && live.savedMeetingId && (
+          <SavedMeetingFilingBar key={live.savedMeetingId} live={live} applyToday={applyToday} />
+        )}
+
+        {(live?.audioHealth || live?.error) && <p className="mp-alert">{live.error ?? live.audioHealth}</p>}
+
+        {live?.processing?.length ? (
+          <AIActivityBanner
+            active
+            title={live.status ?? "Escrevendo a ata da reunião"}
+            engineLabel={live.aiEngineLabel}
+            engineId={live.aiEngineId}
+            phases={live.processing}
+            onSwitchEngine={floating ? undefined : onOpenAISettings}
+          />
+        ) : (
+          <div className="mp-sec">
+            <span className="eyebrow">Ata</span>
+            {/* Keyed by recording: a new one starts a fresh editor, never the last one's text. */}
+            <Notes key={live?.startedAt ?? "idle"} initial={live?.notes ?? ""} disabled={!recording} session={live?.startedAt ?? null} />
+          </div>
+        )}
+
+        {recording && <LiveAsk />}
+
+        {later.length > 0 && (
+          <div className="mp-sec">
+            <span className="eyebrow">Mais tarde hoje</span>
+            {later.slice(0, 4).map((ev) => (
+              <div className="mp-ev" key={ev.id}>
+                <span className="mono">{clock(ev.start)}</span>
+                <BrandMark source={{ url: ev.url }} size={14} fallback={<Icons.meeting />} />
+                <span className="ttl">{ev.title}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {floating && <footer className="mp-f">Oculto no compartilhamento de tela</footer>}
+    </aside>
+  );
+}
+
+function SavedMeetingFilingBar({
+  live,
+  applyToday,
+}: {
+  live: NonNullable<ReturnType<typeof useMeetings>["data"]>["live"];
+  applyToday: ReturnType<typeof useMeetings>["applyToday"];
+}) {
+  const [busy, setBusy] = useState(false);
+  const [ruleAdded, setRuleAdded] = useState(false);
+  if (!live || !live.savedMeetingId) return null;
+
+  const suggestion = live.savedSuggestions?.[0];
+  const folders = live.savedFolders ?? [];
+
+  if (live.savedFolderName) {
+    return (
+      <div className="mp-alert mp-file-bar" role="status">
+        <Icons.folder />
+        <span>
+          Arquivada em <b>{live.savedFolderName}</b>
+          {live.savedFiledReason === "rule" ? " · por regra" : live.savedFiledReason === "series" ? " · por série" : ""}
+        </span>
+        {live.savedRuleCompanyHasOffer && live.savedCompanyId && live.savedCompanyName && !ruleAdded ? (
+          <button
+            type="button"
+            className="mc-btn"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                const updated = await call("meetings.fileSaved", { meetingId: live.savedMeetingId!, createRuleCompanyId: live.savedCompanyId! });
+                applyToday(updated);
+                setRuleAdded(true);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Sempre arquivar {live.savedCompanyName} aqui
+          </button>
+        ) : folders.length > 0 ? (
+          <Menu.Root>
+            <Menu.Trigger className="btn g sm">Trocar<Icons.chevDown /></Menu.Trigger>
+            <Menu.Portal>
+              <Menu.Positioner side="bottom" align="end" sideOffset={4} collisionPadding={8}>
+                <Menu.Popup className="menu">
+                  {folders.map((f) => (
+                    <Menu.Item
+                      key={f.id}
+                      className="mi"
+                      onClick={() => void call("meetings.fileSaved", { meetingId: live.savedMeetingId!, folderId: f.id }).then(applyToday)}
+                    >
+                      <Icons.folder />{f.name}
+                    </Menu.Item>
+                  ))}
+                </Menu.Popup>
+              </Menu.Positioner>
+            </Menu.Portal>
+          </Menu.Root>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (live.savedFilingDismissed || (!suggestion && folders.length === 0)) return null;
+
+  return (
+    <div className="mp-alert mp-file-bar">
+      <Icons.folder />
+      <span>{suggestion ? <><b>{suggestion.name}</b>?</> : "Arquivar em um projeto?"}</span>
+      {suggestion && (
+        <button
+          type="button"
+          className="mc-btn"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              const updated = await call("meetings.fileSaved", {
+                meetingId: live.savedMeetingId!,
+                ...(suggestion.folderID ? { folderId: suggestion.folderID } : { newFolderName: suggestion.name }),
+              });
+              applyToday(updated);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          Sim
+        </button>
+      )}
+      {folders.length > 0 && (
+        <Menu.Root>
+          <Menu.Trigger className="btn g sm">{suggestion ? "Outro" : "Escolher"}<Icons.chevDown /></Menu.Trigger>
+          <Menu.Portal>
+            <Menu.Positioner side="bottom" align="end" sideOffset={4} collisionPadding={8}>
+              <Menu.Popup className="menu">
+                {folders.map((f) => (
+                  <Menu.Item
+                    key={f.id}
+                    className="mi"
+                    onClick={() => void call("meetings.fileSaved", { meetingId: live.savedMeetingId!, folderId: f.id }).then(applyToday)}
+                  >
+                    <Icons.folder />{f.name}
+                  </Menu.Item>
+                ))}
+              </Menu.Popup>
+            </Menu.Positioner>
+          </Menu.Portal>
+        </Menu.Root>
+      )}
+      <button
+        type="button"
+        className="md-ia"
+        aria-label="Dispensar sugestão de projeto"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            const updated = await call("meetings.fileSaved", { meetingId: live.savedMeetingId!, dismiss: true });
+            applyToday(updated);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <Icons.x />
+      </button>
+    </div>
+  );
+}

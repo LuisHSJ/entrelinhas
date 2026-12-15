@@ -1,0 +1,194 @@
+/* ── Settings › Indicators: the museum ───────────────────────────────────
+   A lit vitrine holds one exhibit: the real indicator, filmed from the
+   shipping SwiftUI views (indicators/*.gif, baked onto a flat stage), a
+   placard under it, and a thumbnail rail to walk the wing. 4px grid. */
+
+.mu {
+  /* the stage: the exact backdrop the clips were filmed on, so they sit flush */
+  --mu-clip-bg: #ececec;
+  --mu-outline: rgb(0 0 0 / .1);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not(.theme-light) .mu {
+    --mu-clip-bg: #2e2e2e;
+    --mu-outline: rgb(255 255 255 / .1);
+  }
+}
+.theme-dark .mu {
+  --mu-clip-bg: #2e2e2e;
+  --mu-outline: rgb(255 255 255 / .1);
+}
+
+
+/* ── wings ─────────────────────────────────────────────────────────────── */
+.mu-wings {
+  display: inline-flex; justify-self: start; width: fit-content; gap: var(--s-h); padding: var(--s-h); margin-bottom: var(--s-4);
+  border-radius: var(--r-md); background: var(--bg-3); box-shadow: inset 0 0 0 1px var(--line);
+}
+.mu-wing {
+  all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: var(--s-2);
+  height: var(--ctl); padding: 0 var(--s-3); border-radius: 8px;
+  font: 500 12.5px var(--sans); color: var(--ink-2); cursor: default;
+  transition-property: background-color, color, box-shadow, scale; transition-duration: .15s; transition-timing-function: ease-out;
+}
+.mu-wing:hover { color: var(--ink); }
+.mu-wing:active { scale: .96; }
+.mu-wing[aria-pressed="true"] { background: var(--bg); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .08), 0 0 0 1px var(--line-2); }
+.mu-wing:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.mu-wing-n {
+  min-width: 20px; height: 16px; padding: 0 var(--s-1); border-radius: 8px; display: inline-grid; place-items: center;
+  font: 500 11px/1 var(--mono); font-variant-numeric: tabular-nums; color: var(--ink-3); background: var(--bg-3);
+}
+.mu-wing[aria-pressed="true"] .mu-wing-n { color: var(--ink-2); }
+
+/* ── the case ──────────────────────────────────────────────────────────── */
+.mu-case { display: grid; gap: var(--s-3); scroll-margin-top: var(--s-6); }
+
+/* the vitrine: a frame 8px out from the stage, radii concentric (12 + 8) */
+.mu-vitrine {
+  position: relative; padding: var(--s-2); border-radius: 20px;
+  background: linear-gradient(180deg, var(--bg-2), var(--bg-3));
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    0 1px 2px rgb(0 0 0 / .04),
+    0 16px 40px -24px rgb(0 0 0 / .28);
+}
+.mu-stage {
+  position: relative; overflow: hidden; border-radius: var(--r-md);
+  outline: 1px solid var(--mu-outline); outline-offset: -1px;
+}
+.mu-desk {
+  /* clips play at their real size in points, so the stage only needs to fit the tallest (200 pt) */
+  position: relative; width: 100%; height: clamp(200px, 48vw, 280px);
+  display: grid; place-items: center; box-sizing: border-box;
+  background: var(--mu-clip-bg);
+  animation: mu-scene-in .28s cubic-bezier(.2, 0, 0, 1) both;
+}
+/* a clip at its size in points (the files are 2x), never wider than the stage */
+.mu-clip { display: block; max-width: 100%; height: auto; user-select: none; -webkit-user-drag: none; }
+/* an edge indicator stays on the edge it lives on */
+.mu-desk[data-placement="bottomCenter"] { place-items: end center; }
+.mu-desk[data-placement="topCenter"] { place-items: start center; }
+.mu-desk[data-placement="topTrailing"] { place-items: start end; }
+.mu-desk[data-placement="leading"] { place-items: center start; }
+.mu-desk[data-placement="bottomLeading"] { place-items: end start; }
+/* no clip (Windows, or a layout that isn't filmed): the wireframe, large */
+.mu-wire { width: min(100%, 320px); color: var(--ink-3); }
+.mu-wire .di-art { display: block; width: 100%; height: auto; }
+@keyframes mu-scene-in {
+  from { opacity: 0; translate: calc(12px * var(--dir, 1)) 0; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+/* prev / next: glass discs over the stage, 40px targets */
+.mu-arrow {
+  all: unset; box-sizing: border-box; position: absolute; top: 50%; z-index: 2;
+  width: 40px; height: 40px; margin-top: -20px; border-radius: 50%;
+  display: grid; place-items: center; color: var(--ink); cursor: default;
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  -webkit-backdrop-filter: blur(12px) saturate(1.6); backdrop-filter: blur(12px) saturate(1.6);
+  box-shadow: 0 0 0 1px var(--line-2), 0 4px 12px -4px rgb(0 0 0 / .22);
+  transition-property: background-color, scale, box-shadow; transition-duration: .15s; transition-timing-function: ease-out;
+}
+.mu-arrow.prev { left: var(--s-5); }
+.mu-arrow.next { right: var(--s-5); }
+.mu-arrow:hover { background: var(--bg); }
+.mu-arrow:active { scale: .96; }
+.mu-arrow:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.mu-arrow .ico { width: 16px; height: 16px; }
+.mu-arrow.prev .ico { translate: -1px 0; } /* optical centre */
+.mu-arrow.next .ico { translate: 1px 0; }
+
+/* ── the placard ───────────────────────────────────────────────────────── */
+.mu-placard {
+  display: grid; gap: var(--s-4); padding: var(--s-4) var(--s-5);
+  border-radius: var(--r-md); background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--line);
+  animation: mu-text-in .24s cubic-bezier(.2, 0, 0, 1) both;
+}
+@keyframes mu-text-in { from { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: 0 0; } }
+.mu-placard-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s-4); }
+.mu-placard-title { min-width: 0; display: grid; gap: var(--s-2); }
+.mu-placard h2 { margin: 0; font: 600 20px/1.2 var(--sans); letter-spacing: -.02em; color: var(--ink); text-wrap: balance; }
+.mu-num { font-variant-numeric: tabular-nums; }
+.mu-line { margin: 0; max-width: 62ch; font-size: 13px; line-height: 1.5; color: var(--ink-2); text-wrap: pretty; }
+.mu-use { flex: none; min-width: 96px; }
+.mu-use[aria-disabled="true"] { cursor: default; }
+.mu-use.p[aria-disabled="true"] { opacity: .5; }
+.mu-use.in-use { color: var(--ink); }
+.mu-use.in-use:active { scale: 1; }
+.mu-use .ico { width: 14px; height: 14px; }
+
+.mu-facts {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--s-3) var(--s-4); margin: 0;
+}
+@container feed (max-width: 680px) { .mu-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.mu-facts > div { min-width: 0; display: grid; gap: var(--s-1); align-content: start; }
+.mu-facts dt { font: 500 10.5px/1.2 var(--mono); letter-spacing: .05em; text-transform: uppercase; color: var(--ink-3); }
+.mu-facts dd { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--ink); text-wrap: pretty; }
+
+.mu-controls { padding-top: var(--s-4); box-shadow: 0 -1px 0 var(--line); }
+.mu-controls .di-opts { margin: 0; padding: 0; background: none; box-shadow: none; }
+.mu-note { margin: 0; font-size: 11.5px; line-height: 1.45; color: var(--ink-3); }
+
+/* ── the rail ──────────────────────────────────────────────────────────── */
+.mu-rail {
+  display: flex; gap: var(--s-2); margin-top: var(--s-4); padding: var(--s-2) var(--s-1) var(--s-1);
+  overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity;
+}
+.mu-rail::-webkit-scrollbar { display: none; }
+.mu-thumb {
+  all: unset; box-sizing: border-box; position: relative; flex: 1 1 0; min-width: 72px; max-width: 112px; scroll-snap-align: start;
+  padding: var(--s-2); border-radius: var(--r-md); cursor: default;
+  background: var(--bg); box-shadow: inset 0 0 0 1px var(--line);
+  transition-property: box-shadow, scale, opacity; transition-duration: .15s; transition-timing-function: ease-out;
+}
+.mu-thumb:not([aria-current]) { opacity: .72; }
+.mu-thumb:hover { opacity: 1; box-shadow: inset 0 0 0 1px var(--line-2); }
+.mu-thumb:active { scale: .96; }
+.mu-thumb[aria-current] { opacity: 1; box-shadow: inset 0 0 0 1.5px var(--ink), 0 1px 2px rgb(0 0 0 / .08); }
+.mu-thumb[aria-current] .di-mark { fill: var(--ink); }
+.mu-thumb:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.mu-thumb-used {
+  position: absolute; top: -4px; right: -4px; width: 16px; height: 16px; border-radius: 50%;
+  display: grid; place-items: center; background: var(--fill); color: var(--on-fill);
+  box-shadow: 0 0 0 2px var(--bg-2);
+}
+.mu-thumb-used .ico { width: 10px; height: 10px; stroke-width: 2; }
+.mu-hint { margin: var(--s-2) 0 0; font-size: 11.5px; color: var(--ink-3); }
+
+
+/* ── the Glass pill's states, and the caption under a clip ─────────────── */
+.mu-states { display: grid; justify-items: center; gap: var(--s-2); }
+.mu-chips { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--s-1); }
+.mu-state {
+  all: unset; box-sizing: border-box; display: inline-flex; align-items: center;
+  height: 28px; padding: 0 var(--s-3); border-radius: 14px;
+  font: 500 12px/1 var(--sans); color: var(--ink-2); cursor: default;
+  box-shadow: inset 0 0 0 1px var(--line);
+  transition-property: background-color, color, box-shadow, scale; transition-duration: .15s; transition-timing-function: ease-out;
+}
+.mu-state:hover { color: var(--ink); box-shadow: inset 0 0 0 1px var(--line-2); }
+.mu-state:active { scale: .96; }
+.mu-state[aria-pressed="true"] { background: var(--fill); color: var(--on-fill); box-shadow: none; }
+.mu-state:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.mu-caption {
+  margin: 0; min-height: 1.5em; max-width: 56ch; text-align: center;
+  font-size: 12.5px; line-height: 1.5; color: var(--ink-2); text-wrap: balance;
+}
+
+/* ── motion off ────────────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  .mu-desk { animation-name: mu-fade; }
+  .mu-placard { animation-name: mu-fade; }
+}
+@keyframes mu-fade { from { opacity: 0; } to { opacity: 1; } }
+
+.mu-display-ctl { display: flex; align-items: center; gap: var(--s-2); flex: none; }
+
+/* Windows: four styles, so the rail is a row of named cards rather than a strip of thumbnails. */
+.platform-win .mu-rail { gap: var(--s-3); }
+.platform-win .mu-thumb { max-width: 200px; min-width: 120px; padding: var(--s-3) var(--s-3) var(--s-2); }
+.platform-win .mu-thumb:not([aria-current]) { opacity: 1; }
+.platform-win .mu-thumb[aria-current] { box-shadow: inset 0 0 0 1.5px var(--focus, var(--ink)); }
+.mu-thumb-name { display: block; margin-top: var(--s-2); font-size: 12.5px; font-weight: 500; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mu-thumb[aria-current] .mu-thumb-name { color: var(--ink); }

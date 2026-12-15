@@ -1,0 +1,56 @@
+name: Testes
+
+# Interface (typecheck, lint, vitest) and the Windows app (cargo test) on every push
+# to main and on pull requests. Docs-only changes don't run it.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  webui:
+    name: Interface
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: WebUI
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: WebUI/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+
+  windows:
+    name: App Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: Windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Windows
+      # The cache keeps the build scripts' results but not the libraries they download
+      # (sherpa-onnx and ONNX Runtime), and linking then fails: make both download again. The
+      # cache also brings back sherpa-onnx's folder empty, which its script takes for a download.
+      - run: |
+          cargo clean -p sherpa-onnx-sys -p ort-sys
+          if (Test-Path target/sherpa-onnx-prebuilt) { Remove-Item target/sherpa-onnx-prebuilt -Recurse -Force }
+      # Tests that need real models, keys or audio are #[ignore]d and don't run here. One at a
+      # time: the model tests can crash each other.
+      - run: cargo test --locked -- --test-threads=1

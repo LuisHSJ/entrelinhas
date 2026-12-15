@@ -1,0 +1,22 @@
+Entrelinhas - identidade
+
+Cores
+  Vermelho (marca e gravação)        #E5484D  (mesmo tom nos temas claro e escuro)
+  Texto / grafite (fundo claro)      #1E1E1E
+  Texto (fundo escuro)               #EFEFEF
+  Texto secundário (fundo claro)     #5C5C5C
+  Texto secundário (fundo escuro)    #A3A3A3
+  Fundo do ícone                     #171717
+
+O vermelho aparece só nas barras da logo/ícone e nos estados de gravação e "ao vivo".
+Linhas e wordmark sempre na cor do texto.
+
+Fonte: Manrope ExtraBold (800) no nome, Bold (700) na tagline.
+Os SVGs da logo já estão com o texto convertido em curvas (não precisam da fonte instalada).
+
+Ícone: use "entrelinhas-icone" de 64 px para cima; abaixo disso, "entrelinhas-icone-pequeno" (favicon).
+
+Bandeja do Windows (Windows/assets/tray_*.png, 32 px; fontes em icone/svg/bandeja/):
+  tray_idle       quadrado escuro, glifo branco, sem vermelho
+  tray_meeting    igual ao idle + ponto vermelho no canto (reunião sendo transcrita)
+  tray_recording  quadrado vermelho, glifo branco

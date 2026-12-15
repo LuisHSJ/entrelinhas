@@ -1,0 +1,473 @@
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { call, type DictationIndicatorStyle, type FullSettings, type MeetingIndicatorStyle } from "../bridge";
+import { IndicatorClip } from "../components/IndicatorClip";
+import { Icons } from "../components/Icons";
+import { announceSettingsChanged } from "../hotkeys";
+import { GLASS_PILL_CHIPS, clipFor, clipsAvailable, exhibitClipId, useReducedMotion } from "../indicatorClips";
+import {
+  WINGS,
+  WING_LABEL,
+  applyKeyAction,
+  currentExhibit,
+  exhibitAnnouncement,
+  exhibitsIn,
+  glassOnlyPlacard,
+  goToExhibit,
+  initialMuseumState,
+  museumKeyAction,
+  placardFor,
+  stepExhibit,
+  switchWing,
+  wrapIndex,
+  type MuseumState,
+  type Wing,
+} from "../indicatorMuseum";
+import {
+  BottomPillOptions,
+  DictationWireframe,
+  GlassOrbOptionsPanel,
+  indicatorStylePatch,
+  resolvedIndicatorStyle,
+  resolvedOrbOptions,
+  resolvedPillLayout,
+  type OptionsPatch,
+} from "./DictationIndicatorPicker";
+import { MeetingWireframe, resolvedMeetingIndicatorStyle } from "./MeetingIndicatorPicker";
+import { SettingsHead } from "./Settings";
+import { SettingsAdvanced, SettingsRow, SettingsSection, SettingsToggleRow } from "../components/SettingsLayout";
+import { LegacyOverlayControls } from "./settings/LegacyOverlayControls";
+import { revealAnchor } from "../settingsNav";
+import { isWindowsPlatform, localizeCopy } from "../platform";
+import "./indicator-museum.css";
+
+/** Placard copy on Windows: the Dock is the taskbar, the menu bar is the tray. Mac: unchanged. */
+const placardText = (t: string) => !isWindowsPlatform() ? t : localizeCopy(t)
+  .replace(/\bthe Dock\b/g, "the taskbar")
+  .replace(/\bdo Dock\b/g, "da barra de tarefas")
+  .replace(/\bo Dock\b/g, "a barra de tarefas");
+
+// Settings › Indicators. One lit display case at a time: the real indicator,
+// filmed from the shipping SwiftUI views (`indicators/*.gif`, a still poster
+// under Reduce Motion), a placard, and "Use this". Step with the arrows, ← / →,
+// or the thumbnail rail. Two wings, each with its own indicator in use. On
+// Windows, which has no clips, the stage draws the wireframe instead.
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error:\s*/, "");
+
+/* ── the museum ─────────────────────────────────────────────────────────── */
+
+export function IndicatorsScreen({
+  onBack,
+  initialAnchor,
+  onOpenLabs,
+}: {
+  onBack?: () => void;
+  initialAnchor?: string | null;
+  onOpenLabs?: () => void;
+}) {
+  const [s, setS] = useState<FullSettings | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [state, setState] = useState<MuseumState>(() => initialMuseumState({}, initialAnchor));
+  const [dir, setDir] = useState<1 | -1>(1);
+  const [announce, setAnnounce] = useState("");
+  // The Glass pill's state on the stage, and which of its clips is playing.
+  const [chipId, setChipId] = useState<string>(GLASS_PILL_CHIPS[0].id);
+  const [step, setStep] = useState(0);
+  const moved = useRef(false);
+  const updateSeq = useRef(0);
+  const reduce = useReducedMotion();
+
+  const load = useCallback(() => {
+    return call("settings.full")
+      .then((res) => {
+        setS(res);
+        setError(null);
+        return res;
+      })
+      .catch((e) => {
+        setError(errorText(e));
+        return null;
+      });
+  }, []);
+
+  // Open on what's in use (or the exhibit a link names) once Settings answers,
+  // unless you've already started walking.
+  useEffect(() => {
+    void load().then((res) => {
+      if (!res || moved.current) return;
+      setState(initialMuseumState(
+        { dictation: resolvedIndicatorStyle(res), meetings: resolvedMeetingIndicatorStyle(res) },
+        initialAnchor,
+      ));
+    });
+  }, [load, initialAnchor]);
+
+  useEffect(() => {
+    if (!initialAnchor?.startsWith("sec-")) return;
+    revealAnchor(initialAnchor);
+  }, [initialAnchor]);
+
+  useEffect(() => {
+    const onFocus = () => { void load(); };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [load]);
+
+  const update = useCallback(async (patch: Partial<FullSettings>) => {
+    const seq = ++updateSeq.current;
+    setError(null);
+    setS((prev) => (prev ? { ...prev, ...patch } : prev));
+    try {
+      const next = await call("settings.update", { patch: patch as Record<string, boolean | number | string | null> });
+      if (seq === updateSeq.current) setS(next);
+      announceSettingsChanged();
+    } catch (e) {
+      if (seq === updateSeq.current) {
+        setError(errorText(e));
+        void load();
+      }
+    }
+  }, [load]);
+
+  const hasNotch = s?.hasHardwareNotch === true;
+  const inUse: Record<Wing, string> = {
+    dictation: resolvedIndicatorStyle(s),
+    meetings: resolvedMeetingIndicatorStyle(s),
+  };
+  const wing = state.wing;
+  // This version offers one indicator per wing: the Glass pill and its meeting tab.
+  // The others are parked in code, so there is nothing to step through or pick.
+  const glassOnly = !isWindowsPlatform() && s?.glassOnlyIndicators === true;
+  const list = glassOnly ? [wing === "dictation" ? "bottomPill" : "screenEdge"] : exhibitsIn(wing);
+  const index = glassOnly ? 0 : wrapIndex(state.index[wing], list.length);
+  // A wing with one indicator (meetings on Windows) has nothing to step through or pick.
+  const single = !glassOnly && list.length === 1;
+  const id = glassOnly ? list[0] : currentExhibit(state);
+  const placard = glassOnly ? glassOnlyPlacard(wing) : placardFor(wing, id, hasNotch);
+  const current = id === inUse[wing];
+  const nameAt = (i: number) => placardFor(wing, list[wrapIndex(i, list.length)], hasNotch).name;
+
+  // What the stage shows: the Glass pill with its state chips, one filmed
+  // exhibit, or (on Windows, or a layout with no clip) the wireframe.
+  const clips = clipsAvailable();
+  const layout = resolvedPillLayout(s);
+  const glassPill = clips && (glassOnly || layout === "glass") &&
+    (wing === "dictation" ? id === "bottomPill" : id === "screenEdge");
+  const chip = GLASS_PILL_CHIPS.find((c) => c.id === chipId) ?? GLASS_PILL_CHIPS[0];
+  const chipClips = chip.clips.map((c) => (c === "listening" && s?.glassPillClearGlass ? "clear-glass" : c));
+  const clipId = !clips ? null
+    : glassPill ? chipClips[step % chipClips.length]
+    : exhibitClipId(wing, id, layout);
+  const clip = clipFor(clipId);
+
+  // A wing opens on its own state: talking for dictation, the call for meetings.
+  useEffect(() => {
+    setChipId(wing === "meetings" ? "meeting" : GLASS_PILL_CHIPS[0].id);
+  }, [wing]);
+  useEffect(() => setStep(0), [chipId]);
+  // A state with more than one clip plays them in turn, each for one loop. Stills stay put.
+  const stepMs = glassPill && !reduce && chipClips.length > 1 ? clip?.durationMs ?? 0 : 0;
+  useEffect(() => {
+    if (!stepMs) return;
+    const t = window.setTimeout(() => setStep((n) => n + 1), stepMs);
+    return () => window.clearTimeout(t);
+  }, [stepMs, step, chipId]);
+
+  const go = (next: MuseumState, d: 1 | -1) => {
+    moved.current = true;
+    setDir(d);
+    setState(next);
+    setAnnounce(exhibitAnnouncement(next, inUse, hasNotch));
+  };
+
+  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const t = e.target as HTMLElement;
+    const action = museumKeyAction(e.key, {
+      tagName: t.tagName,
+      role: t.getAttribute("role"),
+      type: t.getAttribute("type"),
+      isContentEditable: t.isContentEditable,
+    });
+    if (!action || glassOnly || single) return;
+    e.preventDefault();
+    const next = applyKeyAction(state, action);
+    go(next, action.type === "step" ? action.delta : action.index === "first" ? -1 : 1);
+  };
+
+  const use = () => {
+    if (current || !s) return;
+    if (wing === "dictation") void update(indicatorStylePatch(id as DictationIndicatorStyle));
+    else void update({ meetingIndicatorStyle: id as MeetingIndicatorStyle });
+    setAnnounce(`${placard.name} agora está em uso para ${wing === "dictation" ? "ditado" : "reuniões"}.`);
+  };
+
+  const controls = glassOnly ? null :
+    wing === "dictation" && id === "bottomPill" ? (
+      <BottomPillOptions layout={layout} idleVisible={s?.notchIdleVisible ?? true} disabled={!s} onChange={(p: OptionsPatch) => void update(p)} />
+    ) : wing === "dictation" && id === "glassOrb" ? (
+      <GlassOrbOptionsPanel options={resolvedOrbOptions(s)} disabled={!s} onChange={(p: OptionsPatch) => void update(p)} />
+    ) : null;
+
+  const availableDisplays = s?.availableDisplays ?? [];
+  const pinnedDisplayId = s?.pinnedDisplayId ?? null;
+  const pinnedDisplay = pinnedDisplayId != null
+    ? availableDisplays.find((d) => d.id === pinnedDisplayId) ?? null
+    : null;
+  const displayDescription = pinnedDisplayId == null
+    ? "Acompanha o app ativo e o cursor entre as telas."
+    : pinnedDisplay
+      ? `Fixado em ${pinnedDisplay.name}. Todos os indicadores ficam nesta tela.`
+      : "A tela fixada não está conectada agora. Os indicadores acompanham a tela ativa até ela voltar.";
+
+  const notchHiddenNote = !isWindowsPlatform() && wing === "meetings" && id === "notch" && s?.notchHidden === true
+    ? "A sobreposição do notch está oculta em Avançado, abaixo, então as reuniões aparecem na borda da tela até você reativá-la."
+    : null;
+
+  return (
+    <section className="col set-page mu" onKeyDown={onKeyDown}>
+      <SettingsHead
+        title="Indicador"
+        sub={glassOnly
+          ? "Como o Entrelinhas mostra que está ouvindo."
+          : "Como o Entrelinhas mostra que está ouvindo. Passe por cada um, veja funcionando e escolha o que preferir."}
+        onBack={onBack}
+      />
+      {error && <div className="set-warn" role="alert">{error}</div>}
+
+      <SettingsSection bare id="sec-gallery" className="mu-gallery">
+      <div className="mu-wings" role="group" aria-label={isWindowsPlatform() ? "Ditado ou reuniões" : "Ala"}>
+        {WINGS.map((w) => (
+          <button
+            key={w}
+            type="button"
+            className="mu-wing"
+            aria-pressed={wing === w}
+            onClick={() => wing !== w && go(switchWing(state, w), 1)}
+          >
+            {w === "dictation" ? <Icons.dictation /> : <Icons.meeting />}
+            {WING_LABEL[w]}
+            {!glassOnly && <span className="mu-wing-n">{exhibitsIn(w).length}</span>}
+          </button>
+        ))}
+      </div>
+
+      <div
+        className="mu-case"
+        role="group"
+        aria-roledescription={glassOnly || single ? undefined : "peça da exposição"}
+        aria-label={glassOnly || single ? placard.name : `${placard.name}, ${index + 1} de ${list.length}`}
+        id={`${wing === "dictation" ? "dictation" : "meeting"}-${id}`}
+      >
+        <div className="mu-vitrine">
+          <div
+            className="mu-stage"
+            data-wing={wing}
+            data-dir={dir}
+            data-clip={clip ? clip.id : undefined}
+            style={{ "--dir": dir } as CSSProperties}
+          >
+            <div className="mu-desk" key={`${wing}:${id}`} data-placement={clip?.placement}>
+              {clip ? (
+                <IndicatorClip id={clip.id} />
+              ) : (
+                <span className="mu-wire">
+                  {wing === "dictation" ? (
+                    <DictationWireframe id={id as DictationIndicatorStyle} notch={hasNotch} />
+                  ) : (
+                    <MeetingWireframe id={id as MeetingIndicatorStyle} notch={hasNotch} />
+                  )}
+                </span>
+              )}
+            </div>
+          </div>
+          {!glassOnly && !single && <button
+            type="button"
+            className="mu-arrow prev"
+            aria-label={`Anterior: ${nameAt(index - 1)}`}
+            data-tip={`${nameAt(index - 1)} (←)`}
+            onClick={() => go(stepExhibit(state, -1), -1)}
+          >
+            <Icons.back />
+          </button>}
+          {!glassOnly && !single && <button
+            type="button"
+            className="mu-arrow next"
+            aria-label={`Próximo: ${nameAt(index + 1)}`}
+            data-tip={`${nameAt(index + 1)} (→)`}
+            onClick={() => go(stepExhibit(state, 1), 1)}
+          >
+            <Icons.chev />
+          </button>}
+        </div>
+
+        {(glassPill || clip) && (
+          <div className="mu-states">
+            {glassPill && (
+              <div className="mu-chips" role="group" aria-label="Estados da pílula de vidro">
+                {GLASS_PILL_CHIPS.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className="mu-state"
+                    aria-pressed={c.id === chip.id}
+                    onClick={() => setChipId(c.id)}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            {clip && <p className="mu-caption">{clip.caption}</p>}
+          </div>
+        )}
+
+        <div className="mu-placard" key={`p:${wing}:${id}`}>
+          <div className="mu-placard-head">
+            <div className="mu-placard-title">
+              {!glassOnly && !isWindowsPlatform() && <span className="eyebrow">
+                Nº <span className="mu-num">{String(index + 1).padStart(2, "0")}</span> de {String(list.length).padStart(2, "0")} · Ala {WING_LABEL[wing]}
+              </span>}
+              <h2>{placard.name}</h2>
+              <p className="mu-line">{placardText(placard.line)}</p>
+            </div>
+            {!glassOnly && <button
+              type="button"
+              className={`btn sm mu-use ${current ? "s in-use" : "p"}`}
+              aria-pressed={current}
+              aria-disabled={current || !s || undefined}
+              onClick={use}
+            >
+              {current ? <><Icons.check />Em uso</> : "Usar este"}
+            </button>}
+          </div>
+
+          <dl className="mu-facts">
+            <div><dt>Tamanho</dt><dd>{placardText(placard.size)}</dd></div>
+            <div><dt>Aparece</dt><dd>{placardText(placard.where)}</dd></div>
+            <div><dt>Ideal para</dt><dd>{placard.bestFor}</dd></div>
+            <div><dt>Microfone</dt><dd>{placard.mic}</dd></div>
+          </dl>
+
+          {controls && <div className="mu-controls">{controls}</div>}
+          {(placard.note || notchHiddenNote) && (
+            <p className="mu-note">{notchHiddenNote ?? placard.note}</p>
+          )}
+        </div>
+      </div>
+      </SettingsSection>
+
+      {!glassOnly && !single && <SettingsSection bare id="sec-all-indicators" title={isWindowsPlatform() ? "Estilos" : "Todos os indicadores"} description={isWindowsPlatform() ? "Escolha um para ver a prévia acima." : "Todos os indicadores desta ala. Escolha um para ver no palco."}>
+      <div className="mu-rail" role="group" aria-label={`Todos os indicadores de ${wing === "dictation" ? "ditado" : "reuniões"}`}>
+        {list.map((x, i) => {
+          const name = placardFor(wing, x, hasNotch).name;
+          const used = x === inUse[wing];
+          return (
+            <button
+              key={x}
+              type="button"
+              className="mu-thumb"
+              aria-current={i === index ? "true" : undefined}
+              aria-label={used ? `${name}, em uso` : name}
+              data-tip={used ? `${name} · em uso` : name}
+              onClick={() => i !== index && go(goToExhibit(state, i), i < index ? -1 : 1)}
+            >
+              {wing === "dictation" ? (
+                <DictationWireframe id={x as DictationIndicatorStyle} notch={hasNotch} />
+              ) : (
+                <MeetingWireframe id={x as MeetingIndicatorStyle} notch={hasNotch} />
+              )}
+              {used && <span className="mu-thumb-used" aria-hidden="true"><Icons.check /></span>}
+              {isWindowsPlatform() && <span className="mu-thumb-name">{name}</span>}
+            </button>
+          );
+        })}
+      </div>
+      <p className="mu-hint">{isWindowsPlatform() ? "Use ← e → para trocar." : "Use ← e → para percorrer a ala."}</p>
+      </SettingsSection>}
+
+      {!isWindowsPlatform() && <SettingsSection id="sec-live-preview" title="Enquanto você fala">
+        <SettingsToggleRow
+          title="Mostrar as palavras enquanto você fala"
+          description="Suas palavras aparecem no indicador antes de serem coladas."
+          checked={Boolean(s?.liveTranscriptPreviewEnabled)}
+          disabled={!s}
+          onChange={(v) => void update({ liveTranscriptPreviewEnabled: v })}
+        />
+      </SettingsSection>}
+
+      <SettingsSection id="sec-display" title="Tela" description="Escolha se os indicadores acompanham a tela ativa ou ficam fixos em uma tela.">
+        <SettingsRow title="Tela do indicador" description={displayDescription}>
+          <div className="mu-display-ctl">
+            <span className="set-select-wrap">
+              <select
+                className="set-select"
+                aria-label="Tela do indicador"
+                disabled={!s}
+                value={pinnedDisplayId != null ? String(pinnedDisplayId) : "__follow__"}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  if (v === "__follow__") {
+                    void update({ pinnedDisplayId: null });
+                    setAnnounce("Os indicadores agora acompanham a tela ativa.");
+                  } else {
+                    const nextId = Number(v);
+                    if (!Number.isFinite(nextId)) return;
+                    const label = availableDisplays.find((d) => d.id === nextId)?.name;
+                    void update({ pinnedDisplayId: nextId });
+                    setAnnounce(label ? `Indicadores fixados em ${label}.` : "Indicadores fixados na tela.");
+                  }
+                }}
+              >
+                <option value="__follow__">Acompanhar a tela ativa</option>
+                {pinnedDisplayId != null && !pinnedDisplay && (
+                  <option value={String(pinnedDisplayId)}>Tela desconectada</option>
+                )}
+                {availableDisplays.map((d) => (
+                  <option key={d.id} value={String(d.id)}>
+                    {d.name}{d.isPrimary && availableDisplays.length > 1 ? " (principal)" : ""}
+                  </option>
+                ))}
+              </select>
+              <span className="set-select-chev" aria-hidden="true"><Icons.chevDown /></span>
+            </span>
+            <button type="button" className="btn g sm" disabled={!s} onClick={() => void load()}>
+              Atualizar
+            </button>
+          </div>
+        </SettingsRow>
+      </SettingsSection>
+
+      {glassOnly && (
+        <SettingsSection
+          id="sec-other-indicators"
+          title="Outros indicadores"
+          description="Notch superior, Orbe de vidro, Ponto no cursor, Fresta na borda e outros estilos de indicador ficam em Experimentos."
+        >
+          <SettingsRow
+            title={
+              <span className="labs-title">
+                <span>Indicadores adicionais</span>
+                <span className="mdl-tag beta">Beta</span>
+              </span>
+            }
+            description="Libere os nove indicadores de ditado, os layouts clássicos da Pílula inferior e o indicador de reunião Notch superior."
+          >
+            <button type="button" className="btn s sm" onClick={() => onOpenLabs?.()}>
+              Abrir Experimentos
+              <Icons.chev />
+            </button>
+          </SettingsRow>
+        </SettingsSection>
+      )}
+
+      {!isWindowsPlatform() && s?.labsAllIndicatorsEnabled && (
+        <SettingsAdvanced description="Opções clássicas de notch e orbe para os indicadores de Experimentos.">
+          <LegacyOverlayControls s={s} onUpdate={(p) => void update(p)} />
+        </SettingsAdvanced>
+      )}
+
+      <p className="sr-only" aria-live="polite" aria-atomic="true">{announce}</p>
+    </section>
+  );
+}

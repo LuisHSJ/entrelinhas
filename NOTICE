@@ -1,0 +1,43 @@
+Entrelinhas
+Copyright 2026 Luis Henrique
+
+This product is derived from Resonant Community Edition,
+https://github.com/tohmsc/resonant-community, Copyright (c) 2026 Resonance Technologies,
+licensed under the MIT License (see LICENSE). Imported from upstream commit ca698d3
+(2026-12-08), the Windows port (Windows/) and its interface (WebUI/) only; the macOS and iOS
+apps were removed. Files carried over from upstream may have been modified.
+
+Parts of the interpreter are adapted from Cicada, https://github.com/wquguru/cicada, Copyright
+wquguru, licensed under the Apache License 2.0 (Vendor/LICENSE-cicada), upstream commit be9785d
+(2026-11-25): the talk key, the check for speech in a press, the echo check, the VB-Cable setup and
+giving back the default speaker. They were rewritten from C# to Rust and changed; each file says so
+(Windows/src/interpret: talk_key.rs, press.rs, echo.rs, cable.rs, endpoints.rs).
+
+The Windows app depends on third-party crates and npm packages that keep their own licenses
+(see Windows/Cargo.lock and WebUI/package-lock.json). The installer carries their texts in
+licenses/THIRD-PARTY.txt, written by Windows/scripts/third_party_licenses.mjs.
+
+The installer also carries these native libraries: llama.cpp (MIT, Vendor/LICENSE-llama.cpp),
+transcribe.cpp (MIT, text shipped in transcribe/licenses), sherpa-onnx (Apache License 2.0,
+Vendor/LICENSE-sherpa-onnx), ONNX Runtime (MIT, Vendor/LICENSE-onnxruntime), and Microsoft's
+DirectML and Visual C++ Runtime, under Microsoft's redistribution terms.
+
+It uses text-processing-rs
+(Apache License 2.0, Vendor/LICENSE-text-processing-rs), derived from NVIDIA NeMo
+text-processing grammars, and lazy_static (MIT, Vendor/LICENSE-lazy_static-MIT).
+
+The wordmark typeface, Manrope ExtraBold (WebUI/src/fonts), Copyright 2018 The Manrope Project
+Authors (https://github.com/googlefonts/manrope), is licensed under the SIL Open Font License 1.1
+(WebUI/src/fonts/OFL-Manrope.txt).
+
+The interface typefaces, Geist and Geist Mono, are licensed under the SIL Open Font License 1.1.
+
+The brand assets in assets/brand, and the copies of them inside the app, are the Entrelinhas
+identity (not covered by the MIT License above). If you distribute a modified version, please give
+it another name and logo.
+
+The logos of other apps and services (WebUI/src/logos, some from Simple Icons, CC0) are trademarks
+of their owners, shown only to identify them. They do not imply any affiliation or endorsement.
+
+AI models are not in this repository: the app downloads them from their publishers when
+one is chosen, and each keeps its own license. See docs/modelos.md.

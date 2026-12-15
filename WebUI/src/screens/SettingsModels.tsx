@@ -1,0 +1,450 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { call, onPush, type DictationModel, type MeetingModel, type ModelsSnapshot } from "../bridge";
+import { Icons } from "../components/Icons";
+import { ModelMakerLogo, inferMaker, isModelMaker } from "../components/BrandLogos";
+import { effectiveTargetLanguages, languageCoverage, languageLabel, normalizeLanguage, recommendMeetingModel } from "../modelRecommend";
+import "./speech-models.css";
+import { SettingsSection } from "../components/SettingsLayout";
+import { ConfirmButton } from "../components/ConfirmButton";
+
+// Settings › Speech Models (every dictation and meeting model) and the focused
+// transcription card on Settings › Meetings. Every model runs on this Mac,
+// free and offline. Speaker separation is handled for you (ensureSpeakerModels).
+
+const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error:\s*/, "");
+
+export type ModelMethod =
+  | "models.selectDictation"
+  | "models.downloadDictation"
+  | "models.deleteDictation"
+  | "models.selectMeeting"
+  | "models.downloadMeeting"
+  | "models.downloadSpeaker";
+
+/** models.list, kept live by models.changed pushes. */
+export function useModels() {
+  const [models, setModels] = useState<ModelsSnapshot | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+
+  const load = useCallback(() => {
+    call("models.list")
+      .then((m) => { setModels(m); setError(null); })
+      .catch((e) => setError(errorText(e)));
+  }, []);
+
+  useEffect(() => {
+    load();
+    return onPush((e) => {
+      if (e.name === "models.changed" && e.payload) setModels(e.payload);
+    });
+  }, [load]);
+
+  /** Runs one model command; resolves false when Swift rejects it. */
+  const run = useCallback(async (method: ModelMethod, id: string): Promise<boolean> => {
+    setPending(`${method}:${id}`);
+    setError(null);
+    try {
+      setModels(await call(method, { id }));
+      return true;
+    } catch (e) {
+      setError(errorText(e));
+      return false;
+    } finally {
+      setPending(null);
+    }
+  }, []);
+
+  return { models, error, pending, run, reload: load };
+}
+
+export type ModelsApi = ReturnType<typeof useModels>;
+
+/** Voice ID and speaker labels need the speaker models; fetch them quietly. */
+export async function ensureSpeakerModels(): Promise<void> {
+  try {
+    await call("models.ensureSpeakers");
+  } catch {
+    // Best effort: enrollment shows its own state if models are still missing.
+  }
+}
+
+/** "Nemotron Unified (Beta)" → name + a quiet Beta tag. */
+export function splitName(displayName: string): { name: string; beta: boolean } {
+  const beta = /\(beta\)\s*$/i.test(displayName);
+  return { name: displayName.replace(/\s*\(beta\)\s*$/i, ""), beta };
+}
+
+/** Drops the size from "… · ~500 MB": the size has its own column. */
+export function cleanDescription(description: string): string {
+  return description
+    .split(" · ")
+    .filter((part) => !/^~?\s?\d[\d.,]*\s?(MB|GB)$/i.test(part.trim()))
+    .join(" · ");
+}
+
+export const pct = (p: number) => `${Math.round(Math.max(0, Math.min(1, p)) * 100)}%`;
+
+/** The maker's official logo for a model (Swift's `maker`, else inferred from its name). */
+export function MakerLogo({ model, size = 18 }: { model: { id: string; displayName: string; maker?: string }; size?: number }) {
+  const maker = isModelMaker(model.maker) ? model.maker : inferMaker(model.id, model.displayName);
+  return <span className="mdl-logo" aria-hidden="true"><ModelMakerLogo maker={maker ?? model.displayName} size={size} /></span>;
+}
+
+export function InUse() {
+  return <span className="set-badge on"><span className="set-dot" aria-hidden="true" />Em uso</span>;
+}
+
+export function RemoveButton({ label, disabled, onClick }: { label: string; disabled?: boolean; onClick: () => void }) {
+  return (
+    <ConfirmButton className="mdl-rm" question="Apagar?" aria-label={label} data-tip={label} disabled={disabled} onConfirm={onClick}>
+      <Icons.trash />
+    </ConfirmButton>
+  );
+}
+
+/** One model on the list's grid: logo, name and description on the left, size
+ *  and the one action on the right; progress or an error runs underneath. */
+export function ModelRow({
+  name,
+  tags,
+  description,
+  note,
+  size,
+  action,
+  remove,
+  progress,
+  error,
+  active,
+  unavailable,
+  logo,
+  recommended,
+  coverage,
+}: {
+  name: string;
+  tags?: string[];
+  description: string;
+  note?: ReactNode;
+  size: string;
+  action: ReactNode;
+  remove?: ReactNode;
+  progress?: { value: number; text?: string | null } | null;
+  /** Shown under the row; the row's own action (then "Try again") retries. */
+  error?: string | null;
+  active?: boolean;
+  unavailable?: boolean;
+  logo?: ReactNode;
+  recommended?: boolean;
+  /** "Só inglês", "25 idiomas". */
+  coverage?: string;
+}) {
+  return (
+    <li className={"mdl" + (active ? " active" : "") + (unavailable ? " off" : "") + (logo ? " has-logo" : "") + (recommended ? " rec" : "")} aria-current={active ? "true" : undefined}>
+      {logo}
+      <div className="mdl-w">
+        <b className="mdl-name">
+          {name}
+          {recommended && <span className={"mdl-tag rec best" + (active ? " is-active" : "")}>Melhor opção</span>}
+          {tags?.map((t) => <span className={t === "Beta" ? "mdl-tag beta" : "mdl-tag"} key={t}>{t}</span>)}
+        </b>
+        <small className="mdl-desc">
+          {coverage && <span className="mdl-cov">{coverage}</span>}
+          {coverage && description && <span aria-hidden="true"> · </span>}
+          {description}
+        </small>
+        {note && <small className="mdl-note">{note}</small>}
+      </div>
+      <span className="mdl-size">{size}</span>
+      <span className="mdl-act">{action}</span>
+      <span className="mdl-rm-cell">{remove}</span>
+      {progress && (
+        <div className="mdl-prog" role="progressbar" aria-label={`Download do ${name}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress.value * 100)}>
+          <span className="mdl-bar"><span style={{ width: pct(progress.value) }} /></span>
+          <small className="mdl-status">{progress.text || "Baixando…"}</small>
+        </div>
+      )}
+      {error && !progress && (
+        <small className="mdl-err" role="alert">{error}</small>
+      )}
+    </li>
+  );
+}
+
+export function CardError({ text, onRetry }: { text: string; onRetry: () => void }) {
+  return (
+    <div className="scr-err mdl-card-err" role="alert">
+      <span>{text}</span>
+      <button className="btn g sm" type="button" onClick={onRetry}>Tentar de novo</button>
+    </div>
+  );
+}
+
+export function ListSkeleton({ rows }: { rows: number }) {
+  return (
+    <ul className="mdl-list" aria-busy="true">
+      {Array.from({ length: rows }, (_, i) => (
+        <li className="mdl skel" key={i}><span className="mdl-skel-line" /><span className="mdl-skel-line short" /></li>
+      ))}
+    </ul>
+  );
+}
+
+// ── actions shared by the cards and the Speech Models screen ────────────
+
+/** The one action for a dictation model row. */
+export function dictationAction(m: DictationModel, api: ModelsApi): ReactNode {
+  const { models, pending, run } = api;
+  const busy = models?.isDictationBusy ?? false;
+  if (m.isDownloading) return <span className="mdl-pct">{m.isDownloaded ? "Carregando…" : pct(m.downloadProgress)}</span>;
+  const working = pending === `models.downloadDictation:${m.id}` || pending === `models.selectDictation:${m.id}`;
+  if (m.isActive && m.error && !m.isLoaded) {
+    return (
+      <button type="button" className="btn p sm" disabled={busy || working} onClick={() => run("models.downloadDictation", m.id)}>
+        Tentar de novo
+      </button>
+    );
+  }
+  if (m.isActive && m.isDownloaded) return <InUse />;
+  if (m.isDownloaded) {
+    return (
+      <button type="button" className="btn s sm" disabled={busy || working} onClick={() => run("models.selectDictation", m.id)}>
+        Usar
+      </button>
+    );
+  }
+  return (
+    <button type="button" className={"btn sm " + (m.isActive ? "p" : "s")} disabled={busy || working} onClick={() => run("models.downloadDictation", m.id)}>
+      {m.error ? "Tentar de novo" : "Baixar"}
+    </button>
+  );
+}
+
+/** Downloads a meeting model and, once it lands, switches to it (Swift's
+ *  download doesn't select). Returns the id waiting to be selected. */
+export function useMeetingSwitch(api: ModelsApi) {
+  const { models, run } = api;
+  const [waitingFor, setWaitingFor] = useState<string | null>(null);
+  const ran = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!waitingFor || !models) return;
+    const m = models.meeting.find((x) => x.id === waitingFor);
+    if (!m || m.error) { setWaitingFor(null); return; }
+    if (m.isActive) { setWaitingFor(null); return; }
+    if (m.isDownloaded && !m.isDownloading && !models.isMeetingDownloading && ran.current !== waitingFor) {
+      ran.current = waitingFor;
+      void run("models.selectMeeting", waitingFor).finally(() => setWaitingFor(null));
+    }
+  }, [models, waitingFor, run]);
+
+  const switchTo = useCallback((m: MeetingModel) => {
+    if (m.isDownloaded) { void run("models.selectMeeting", m.id); return; }
+    ran.current = null;
+    setWaitingFor(m.id);
+    // A rejected download never reaches the model's own error, so stop waiting here.
+    void run("models.downloadMeeting", m.id).then((ok) => { if (!ok) setWaitingFor(null); });
+  }, [run]);
+
+  return { switchTo, waitingFor };
+}
+
+/** The one action for a meeting model row. */
+export function meetingAction(m: MeetingModel, api: ModelsApi): ReactNode {
+  const { models, pending, run } = api;
+  const locked = Boolean(models?.isMeetingRecording);
+  const meetingBusy = Boolean(models?.isMeetingDownloading);
+  if (m.isDownloading) return <span className="mdl-pct">{pct(m.downloadProgress)}</span>;
+  if (m.unavailableReason) return <span className="mdl-na">Indisponível</span>;
+  if (m.isActive && m.isDownloaded && !m.error) return <InUse />;
+  if (m.isDownloaded) {
+    return (
+      <button type="button" className="btn s sm" disabled={locked || meetingBusy || pending !== null} onClick={() => run("models.selectMeeting", m.id)}>
+        Usar
+      </button>
+    );
+  }
+  return (
+    <button type="button" className={"btn sm " + (m.isActive ? "p" : "s")} disabled={meetingBusy || pending !== null} onClick={() => run("models.downloadMeeting", m.id)}>
+      {m.error ? "Tentar de novo" : "Baixar"}
+    </button>
+  );
+}
+
+/** A dictation model row with logo, coverage and remove button. */
+export function DictationModelRow({ m, api, recommended }: { m: DictationModel; api: ModelsApi; recommended?: boolean }) {
+  const { name, beta } = splitName(m.displayName);
+  const busy = api.models?.isDictationBusy ?? false;
+  return (
+    <ModelRow
+      name={name}
+      logo={<MakerLogo model={m} />}
+      recommended={recommended}
+      coverage={languageCoverage(m)}
+      tags={beta ? ["Beta"] : undefined}
+      description={cleanDescription(m.description)}
+      size={m.sizeLabel}
+      active={m.isActive}
+      action={dictationAction(m, api)}
+      remove={
+        m.isDownloaded && !m.isDownloading && m.sizeBytes > 0 ? (
+          <RemoveButton
+            label={`Remover o download do ${name}`}
+            disabled={busy || api.pending !== null}
+            onClick={() => api.run("models.deleteDictation", m.id)}
+          />
+        ) : null
+      }
+      progress={m.isDownloading ? { value: m.downloadProgress, text: m.statusText } : null}
+      error={m.error}
+    />
+  );
+}
+
+/** A meeting transcription model row with logo and coverage. */
+export function MeetingModelRow({ m, api, recommended }: { m: MeetingModel; api: ModelsApi; recommended?: boolean }) {
+  const { name, beta } = splitName(m.displayName);
+  const tags = [
+    ...(beta ? ["Beta"] : []),
+    ...(m.isDefault ? ["Padrão"] : []),
+    ...(m.sharesMemory ? ["Compartilhado"] : []),
+  ];
+  return (
+    <ModelRow
+      name={name}
+      logo={<MakerLogo model={m} />}
+      recommended={recommended}
+      coverage={languageCoverage(m)}
+      tags={tags}
+      description={m.unavailableReason ?? m.description}
+      note={m.isActive && m.note ? m.note : null}
+      size={m.sizeLabel}
+      active={m.isActive}
+      unavailable={Boolean(m.unavailableReason)}
+      action={meetingAction(m, api)}
+      progress={m.isDownloading ? { value: m.downloadProgress, text: "Baixando…" } : null}
+      error={m.error}
+    />
+  );
+}
+
+// ── Settings › Dictation (kept for any caller; Speech Models is the full view) ──
+
+export function DictationModelsCard() {
+  const api = useModels();
+  const { models, error, reload } = api;
+  return (
+    <SettingsSection id="sec-speech-model" title="Modelo de fala" description={<>Roda neste computador, offline. Baixe quantos quiser e troque quando quiser.</>}>
+      {error && <CardError text={error} onRetry={reload} />}
+      {!models ? (
+        <ListSkeleton rows={4} />
+      ) : (
+        <ul className="mdl-list with-rm with-logo">
+          {models.dictation.map((m) => <DictationModelRow key={m.id} m={m} api={api} />)}
+        </ul>
+      )}
+    </SettingsSection>
+  );
+}
+
+// ── Settings › Meetings ─────────────────────────────────────────────────
+
+/** Settings › Meetings: the model in use, a one-click suggestion for your
+ *  language, and every other model behind a disclosure. */
+export function MeetingModelsCards({ language, primedLanguages, onOpenSpeechModels }: { language?: string; primedLanguages?: string[]; onOpenSpeechModels?: () => void }) {
+  const api = useModels();
+  const { models, error, reload, pending } = api;
+  const { switchTo, waitingFor } = useMeetingSwitch(api);
+  const [showAll, setShowAll] = useState(false);
+  const [checked, setChecked] = useState(false);
+  const locked = Boolean(models?.isMeetingRecording);
+  const lang = normalizeLanguage(language);
+  const targets = effectiveTargetLanguages(lang, primedLanguages);
+  const label = (targets.length > 1 ? targets.map((c) => languageLabel(c)).join(" e ") : languageLabel(lang)).toLowerCase();
+
+  const rec = models ? recommendMeetingModel(models.meeting, lang, primedLanguages) : null;
+  const active = models?.meeting.find((m) => m.isActive) ?? null;
+  const recIsActive = Boolean(rec && rec.model.isActive && rec.model.isDownloaded);
+  const recBusy = Boolean(rec && (rec.model.isDownloading || waitingFor === rec.model.id));
+  const others = models?.meeting.filter((m) => m.id !== active?.id) ?? [];
+
+  return (
+    <SettingsSection id="sec-transcription-model" title="Modelo de transcrição" description={<>{locked ? "Pare a gravação atual para trocar de modelo." : "Gera legendas ao vivo e a transcrição final. Roda neste computador, offline."}</>} action={<>{onOpenSpeechModels && (
+          <button type="button" className="btn g sm sm-link" onClick={onOpenSpeechModels}>
+            Gerenciar em Modelos de fala<Icons.chev />
+          </button>
+        )}</>}>
+      {error && <CardError text={error} onRetry={reload} />}
+
+      {!models ? (
+        <ListSkeleton rows={1} />
+      ) : (
+        <>
+          {active && (
+            <ul className="mdl-list with-logo">
+              <MeetingModelRow m={active} api={api} recommended={checked && recIsActive} />
+            </ul>
+          )}
+
+          <div className={"sm-suggest" + (checked ? " open" : "")} role="status" aria-live="polite">
+            <span className="sm-suggest-ic" aria-hidden="true">{checked && recIsActive ? <Icons.check /> : <Icons.speech />}</span>
+            <div className="sm-suggest-w">
+              {!checked ? (
+                <>
+                  <b>Melhor modelo para {label}</b>
+                  <small>Veja qual modelo local combina com o idioma que você fala.</small>
+                </>
+              ) : !rec ? (
+                <>
+                  <b>Nenhum modelo local cobre {label} ainda</b>
+                  <small>Mude o idioma para detecção automática em Ditado ou mantenha o modelo atual.</small>
+                </>
+              ) : recIsActive ? (
+                <>
+                  <b>Você já está na melhor opção para {label}</b>
+                  <small>{rec.model.displayName}. {rec.reason}</small>
+                </>
+              ) : (
+                <>
+                  <b><MakerLogo model={rec.model} size={14} />{rec.model.displayName} para {label}</b>
+                  <small>{rec.reason}</small>
+                </>
+              )}
+            </div>
+            {!checked ? (
+              <button type="button" className="btn s sm" onClick={() => setChecked(true)}>Sugerir</button>
+            ) : rec && !recIsActive ? (
+              recBusy ? (
+                <span className="mdl-pct">{rec.model.isDownloading ? pct(rec.model.downloadProgress) : "Trocando…"}</span>
+              ) : (
+                <button
+                  type="button"
+                  className="btn p sm"
+                  disabled={locked || Boolean(rec.model.unavailableReason) || pending !== null || Boolean(models.isMeetingDownloading)}
+                  onClick={() => switchTo(rec.model)}
+                >
+                  {rec.model.isDownloaded ? "Usar" : "Baixar e usar"}
+                </button>
+              )
+            ) : null}
+          </div>
+
+          {others.length > 0 && (
+            <div className="sm-more">
+              <button type="button" className="sm-disclose" aria-expanded={showAll} onClick={() => setShowAll((o) => !o)}>
+                <span className={"sm-chev" + (showAll ? " open" : "")} aria-hidden="true"><Icons.chev /></span>
+                {showAll ? "Ocultar outros modelos" : `Todos os modelos (${others.length})`}
+              </button>
+              {showAll && (
+                <ul className="mdl-list with-logo">
+                  {others.map((m) => (
+                    <MeetingModelRow key={m.id} m={m} api={api} recommended={checked && rec?.model.id === m.id} />
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </>
+      )}
+    </SettingsSection>
+  );
+}

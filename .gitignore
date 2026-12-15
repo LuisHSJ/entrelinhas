@@ -1,0 +1,60 @@
+# Editors
+*.swp
+*~
+
+# Claude/agent skills
+.adal/
+.agent/
+.agents/
+.augment/
+.claude/
+.devin/
+
+# Agent skill symlinks (installed by various AI editors)
+.codebuddy/
+.commandcode/
+.continue/
+.crush/
+.factory/
+.goose/
+.iflow/
+.junie/
+.kilocode/
+.kiro/
+.kode/
+.mcpjam/
+.mux/
+.neovate/
+.openhands/
+.pi/
+.pochi/
+.qoder/
+.roo/
+.sourcesage/
+.trae/
+.void/
+.windsurf/
+.zed/
+.**/skills/
+
+# Secrets
+*private_key*
+*.pem
+*.p12
+
+# Env
+.env*
+!.env.example
+
+# VSCode
+.vscode/
+
+# Release artifacts
+release/
+release*.log
+
+# Tooling
+.wrangler/
+skills-lock.json
+__pycache__/
+*.pyc
