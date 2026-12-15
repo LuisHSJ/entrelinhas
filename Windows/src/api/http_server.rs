@@ -195,7 +195,7 @@ async fn get_status() -> Json<Value> {
     Json(json!({
         "server": "entrelinhas",
         "platform": "windows",
-        "version": "1.0.0",
+        "version": env!("CARGO_PKG_VERSION"),
         "auth": "Bearer token required on all endpoints except /status. Token lives at ~/.entrelinhas/api.token.",
         "endpoints": [
             "/search",

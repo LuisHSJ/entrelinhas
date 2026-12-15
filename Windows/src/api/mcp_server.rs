@@ -130,7 +130,7 @@ impl MCPServer {
                 result: Some(json!({
                     "protocolVersion": "2024-11-05",
                     "capabilities": { "tools": { "listChanged": false } },
-                    "serverInfo": { "name": "entrelinhas", "version": "1.0.0" }
+                    "serverInfo": { "name": "entrelinhas", "version": env!("CARGO_PKG_VERSION") }
                 })),
                 error: None,
             }),
