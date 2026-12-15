@@ -8,6 +8,7 @@ pub mod local_notes;
 pub mod long_notes;
 pub mod mic_mute;
 pub mod names;
+pub mod pieces;
 pub mod qa;
 pub mod recorder;
 pub mod scratch;

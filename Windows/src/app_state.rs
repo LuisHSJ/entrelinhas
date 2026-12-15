@@ -6029,7 +6029,6 @@ impl AppState {
         model_id: &str,
         mixed: &[f32],
     ) -> Result<crate::models::TranscriptionOutput> {
-        const CHUNK_SAMPLES: usize = 30 * 16_000;
         let s = self.settings.snapshot();
         let is_cohere2 = model_id.starts_with("cohere-transcribe-2");
         let lang = if is_cohere2
@@ -6040,49 +6039,22 @@ impl AppState {
         } else {
             None
         };
-        // A side alone (the mic, the call) is often silent for long stretches: nothing to hear
-        // there, and a model given silence may make up words.
-        let silent = |samples: &[f32]| samples.iter().filter(|v| v.abs() > 0.02).count() < 4_000;
-        if mixed.len() <= CHUNK_SAMPLES {
-            if silent(mixed) {
-                return Ok(crate::models::TranscriptionOutput {
-                    text: String::new(),
-                    tokens: Vec::new(),
-                    duration_seconds: mixed.len() as f64 / 16_000.0,
-                    backend: String::new(),
-                    model_id: model_id.to_string(),
-                    execution_backend: crate::models::ExecutionBackend::Cpu,
-                });
-            }
-            let _lock = self.stt_lock.lock().expect("stt lock poisoned");
-            return self.stt.transcribe_samples_with_options(
-                model_id,
-                mixed,
-                lang,
-                &s.primed_languages,
-                crate::models::transcribe_ffi::TranscriptStyle::Verbatim,
-            );
-        }
+        // Cut in pauses, and a side alone (the mic, the call) often silent for long stretches
+        // is heard only where someone speaks (see meetings::pieces).
         let mut texts = Vec::new();
         let mut tokens = Vec::new();
         let mut backend = String::new();
         let mut execution_backend = crate::models::ExecutionBackend::Cpu;
-        let mut offset = 0usize;
-        while offset < mixed.len() {
+        for (start, end) in crate::meetings::pieces::speech_pieces(mixed) {
             if self.dictation_waiting_stt.load(Ordering::Acquire) {
                 std::thread::sleep(Duration::from_millis(25));
             }
-            let end = (offset + CHUNK_SAMPLES).min(mixed.len());
-            if silent(&mixed[offset..end]) {
-                offset = end;
-                continue;
-            }
-            let chunk_offset_secs = offset as f32 / 16_000.0;
+            let chunk_offset_secs = start as f32 / 16_000.0;
             let out = {
                 let _lock = self.stt_lock.lock().expect("stt lock poisoned");
                 self.stt.transcribe_samples_with_options(
                     model_id,
-                    &mixed[offset..end],
+                    &mixed[start..end],
                     lang,
                     &s.primed_languages,
                     crate::models::transcribe_ffi::TranscriptStyle::Verbatim,
@@ -6099,7 +6071,6 @@ impl AppState {
                 tok.end += chunk_offset_secs;
                 tokens.push(tok);
             }
-            offset = end;
         }
         let joined = if is_cohere2 {
             crate::models::transcribe_ffi::join_chunk_texts(&texts)
@@ -7506,7 +7477,7 @@ impl AppState {
             match answer {
                 Ok((md, engine)) if !md.trim().is_empty() => {
                     // With nothing to cite, a model still puts "[Não informado]" where a moment goes.
-                    let md = without_empty_citations(md.trim());
+                    let md = without_empty_citations(&crate::meetings::long_notes::clean_answer(&md));
                     if let Some(first) = md
                         .lines()
                         .map(str::trim)
@@ -7585,7 +7556,7 @@ impl AppState {
         if builtin.is_some() {
             system.push_str(crate::meetings::local_notes::LOCAL_RULES);
         }
-        let ask = |part: &crate::meetings::long_notes::Part, which: Option<(usize, usize)>, source_label: &str| {
+        let ask = |part: &crate::meetings::long_notes::Part, which: Option<(usize, usize)>, source_label: &str, earlier: &[String]| {
             let mut user = format!("Título da reunião: {title}\n");
             if !user_notes.trim().is_empty() {
                 user.push_str(&format!("\nAnotações do usuário (da reunião inteira):\n{}\n", user_notes.trim()));
@@ -7598,18 +7569,36 @@ impl AppState {
                     crate::meetings::format_citation(part.end),
                 ));
             }
+            // The parts are joined by subject name: one that goes on keeps the name it had.
+            if !earlier.is_empty() {
+                user.push_str(&format!(
+                    "\nAssuntos já anotados nas partes anteriores: {}. Um assunto que continua nesta parte \
+                     leva exatamente o mesmo título; um assunto novo, um título novo.\n",
+                    earlier.join("; ")
+                ));
+            }
             user.push_str(&people);
             user.push_str(&format!("\n{source_label}\n{}", part.text));
             user
         };
         let mut budget_now = budget;
+        // The facts of a meeting whose writing was cut: the smaller parts are written from them,
+        // regrouped by time, instead of listing them all again (minutes more on a CPU).
+        let mut facts_listed: Option<Vec<(f64, String)>> = None;
         let (parts, mut noted, engine_used) = 'budget: loop {
         let parts = crate::meetings::long_notes::split(lines, budget_now);
         let n = parts.len();
         // Facts first: every part's facts listed, then each part's ata written from its own facts and
         // joined as usual. One ata from all the facts of a long meeting came out squeezed.
         let mut facts: Option<Vec<String>> = None;
-        if let Some(b) = builtin.as_ref().filter(|b| crate::meetings::local_notes::facts_first(&b.model_id)) {
+        let regrouped = facts_listed
+            .as_deref()
+            .map(|listed| crate::meetings::long_notes::regroup_facts(listed, &parts))
+            .filter(|by_part| by_part.iter().all(|f| !f.is_empty()));
+        if let Some(by_part) = regrouped {
+            tracing::info!(parts = n, "meeting notes: the facts listed before, regrouped in smaller parts");
+            facts = Some(by_part);
+        } else if let Some(b) = builtin.as_ref().filter(|b| crate::meetings::local_notes::facts_first(&b.model_id)) {
             let mut all: Vec<String> = Vec::with_capacity(n);
             let mut count = 0;
             for (i, part) in parts.iter().enumerate() {
@@ -7684,8 +7673,11 @@ impl AppState {
         let mut engine_used = None;
         let mut parts_failed = 0usize;
         let mut last_failure = None;
+        let order: Vec<String> = template.sections.iter().map(|s| s.title.clone()).collect();
+        let topics_title = template.sections.iter().find(|s| s.kind == SectionKind::Topics).map(|s| s.title.as_str());
         for (i, part) in parts.iter().enumerate() {
-            let user = ask(part, (n > 1).then_some((i + 1, n)), source_label);
+            let earlier = crate::meetings::long_notes::subjects_so_far(&noted, &order, topics_title);
+            let user = ask(part, (n > 1).then_some((i + 1, n)), source_label, &earlier);
             let mut got = None;
             let mut why = None;
             // One retry: a long meeting shouldn't lose its notes to one failed request.
@@ -7721,6 +7713,9 @@ impl AppState {
                 && why.as_deref().is_some_and(crate::ai::local::wants_smaller_parts)
             {
                 tracing::info!(part = i + 1, parts = n, "meeting notes: too much at once; redoing in smaller parts");
+                if from_facts {
+                    facts_listed = Some(crate::meetings::long_notes::timed_facts(&parts));
+                }
                 budget_now = budget / 2;
                 continue 'budget;
             }
@@ -7743,7 +7738,7 @@ impl AppState {
                 }
                 return synth;
             };
-            noted.push(crate::meetings::long_notes::fix_moments(md.trim()));
+            noted.push(crate::meetings::long_notes::fix_moments(&crate::meetings::long_notes::clean_answer(&md)));
             engine_used = Some(engine);
         }
         if parts_failed == n {

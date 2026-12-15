@@ -1,5 +1,5 @@
 //! Experiment: run a saved meeting through the app's own local pipeline, the way a meeting
-//! without Soniox is transcribed after it stops: each side in 30 s chunks with Cohere 2, the
+//! without Soniox is transcribed after it stops: each side in pieces of up to 30 s cut in pauses, with Cohere 2, the
 //! call's echo dropped from the mic, the call told apart by voice, then labelled.
 //!
 //!   local_meeting <meeting.wav (stereo 16 kHz: mic, call)> <models dir> [model id] [languages, e.g. pt or en,es]
@@ -11,24 +11,17 @@ use entrelinhas::models::diarizer::LocalDiarizer;
 use entrelinhas::models::stt::{LocalSttEngine, SttTimedToken};
 use entrelinhas::models::transcribe_ffi::TranscriptStyle;
 
-const CHUNK: usize = 30 * 16_000;
-
+/// As the app does (`AppState::transcribe_meeting_chunked`): pieces cut in pauses, silence left out.
 fn chunked(stt: &LocalSttEngine, model: &str, samples: &[f32], primed: &[String]) -> anyhow::Result<Vec<SttTimedToken>> {
-    let silent = |s: &[f32]| s.iter().filter(|v| v.abs() > 0.02).count() < 4_000;
     let mut tokens = Vec::new();
-    let mut offset = 0;
-    while offset < samples.len() {
-        let end = (offset + CHUNK).min(samples.len());
-        if !silent(&samples[offset..end]) {
-            let out = stt.transcribe_samples_with_options(model, &samples[offset..end], None, primed, TranscriptStyle::Verbatim)?;
-            let at = offset as f32 / 16_000.0;
-            for mut t in out.tokens {
-                t.start += at;
-                t.end += at;
-                tokens.push(t);
-            }
+    for (start, end) in entrelinhas::meetings::pieces::speech_pieces(samples) {
+        let out = stt.transcribe_samples_with_options(model, &samples[start..end], None, primed, TranscriptStyle::Verbatim)?;
+        let at = start as f32 / 16_000.0;
+        for mut t in out.tokens {
+            t.start += at;
+            t.end += at;
+            tokens.push(t);
         }
-        offset = end;
     }
     Ok(tokens)
 }

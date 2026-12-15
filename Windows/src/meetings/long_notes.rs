@@ -98,6 +98,26 @@ fn same_title(a: &str, b: &str) -> bool {
     key(a) == key(b)
 }
 
+/// The subjects in the notes of the parts written so far (their headings, without the
+/// template's own sections and the stretches not noted). The next part is told them, so a subject
+/// that goes on is named the same way: the join merges subjects by name.
+pub fn subjects_so_far(parts: &[String], order: &[String], topics: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in parts {
+        for (t, body) in sections(p).sections {
+            let fixed = order.iter().any(|x| same_title(x, &t) && topics.is_none_or(|tp| !same_title(x, tp)));
+            if fixed || is_nothing(&body) || t.trim().starts_with("Trecho não anotado") {
+                continue;
+            }
+            let name = topics.map_or_else(|| t.trim().trim_end_matches(':').trim().to_string(), |tp| topic_name(&t, tp));
+            if !name.is_empty() && !out.iter().any(|n| same_title(n, &name)) {
+                out.push(name);
+            }
+        }
+    }
+    out
+}
+
 /// A topic's own name: "Discussão: Orçamento" under a "Discussão" section is "Orçamento".
 fn topic_name(title: &str, topics: &str) -> String {
     let t = title.trim().trim_end_matches(':').trim();
@@ -199,6 +219,77 @@ static COPIED_M: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bM:(\d{1,3}:\d
 
 /// "[M:16:00]" as "[16:00]": the small models sometimes copy the M of the "[M:SS]" they are
 /// shown, for a whole stretch at a time, and such a moment is no citation to the rest of the app.
+static PREAMBLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(aqui (esta|vai|segue)|segue|claro|certo|com certeza|perfeito|pronto|here is|here's|sure)\b").unwrap()
+});
+static TASK_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)[-*+]\s+\[([ xX])\]\s*(.*)$").unwrap());
+static MOMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\d{1,3}:\d{2}(?::\d{2})?[^\]]*\]").unwrap());
+
+/// The AI's answer as an ata: without a preamble ("Aqui está a ata:") that would pass for the
+/// summary, without the fences of a code block around it, every task as "- [ ] " (the Gemma
+/// writes "*   [ ]", which the task list did not read), and each task once.
+pub fn clean_answer(md: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut tasks: Vec<String> = Vec::new();
+    let mut started = false;
+    for raw in md.lines() {
+        let line = raw.trim_end();
+        if line.trim_start().starts_with("```") {
+            continue;
+        }
+        if !started {
+            if line.trim().is_empty() {
+                continue;
+            }
+            started = true;
+            let first = crate::db::fold_text(line.trim());
+            if !first.starts_with('#') && line.chars().count() <= 120 && PREAMBLE.is_match(&first) {
+                continue;
+            }
+        }
+        if let Some(c) = TASK_MARK.captures(line) {
+            let what = c[3].trim();
+            let key = crate::db::fold_text(MOMENT.replace_all(what, "").trim().trim_end_matches(['.', ';']).trim());
+            if key.is_empty() || tasks.contains(&key) {
+                continue;
+            }
+            tasks.push(key);
+            let mark = if c[2].trim().is_empty() { " " } else { "x" };
+            out.push(format!("{}- [{mark}] {what}", &c[1]));
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    out.join("\n").trim().to_string()
+}
+
+/// Every fact of the parts' lists with the moment it cites first (its part's start when it cites
+/// none), in order.
+pub fn timed_facts(parts: &[Part]) -> Vec<(f64, String)> {
+    parts
+        .iter()
+        .flat_map(|p| {
+            p.text
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(move |l| (citations(l).into_iter().next().unwrap_or(p.start), l.to_string()))
+        })
+        .collect()
+}
+
+/// The facts given out to `parts` by time: each goes to the last part starting at or before its
+/// moment (the first part takes what comes before any). One list per part, maybe empty.
+pub fn regroup_facts(facts: &[(f64, String)], parts: &[Part]) -> Vec<String> {
+    let mut by_part: Vec<Vec<&str>> = vec![Vec::new(); parts.len()];
+    for (at, fact) in facts {
+        let k = parts.iter().rposition(|p| p.start <= *at).unwrap_or(0);
+        if let Some(list) = by_part.get_mut(k) {
+            list.push(fact);
+        }
+    }
+    by_part.into_iter().map(|l| l.join("\n")).collect()
+}
+
 /// What stands for a part of a long meeting the AI could not write: its own heading, placed by
 /// time among the others, so the reader knows that stretch has no notes and why.
 pub fn part_not_noted(start: f64, end: f64, reason: &str) -> String {
@@ -290,6 +381,51 @@ mod tests {
 
     fn line(at: f64, text: &str) -> MeetingTranscriptLine {
         MeetingTranscriptLine { speaker_label: "Você".into(), text: text.into(), offset_seconds: at }
+    }
+
+    #[test]
+    fn the_answer_is_cleaned_before_it_is_read() {
+        let md = "Aqui está a ata da reunião:\n\n```markdown\nResumo da conversa.\n\n## Próximos passos\n*   [ ] Ana: enviar o orçamento [1:00]\n- [ ] Ana: enviar o orçamento [1:05].\n  + [X] Bruno: ligar\n```";
+        assert_eq!(
+            clean_answer(md),
+            "Resumo da conversa.\n\n## Próximos passos\n- [ ] Ana: enviar o orçamento [1:00]\n  - [x] Bruno: ligar"
+        );
+        // A summary that only starts like a preamble is kept, and so is a long first line.
+        assert_eq!(clean_answer("Certos pontos ficaram abertos."), "Certos pontos ficaram abertos.");
+        assert!(clean_answer("Claro que a reunião tratou do orçamento, que ficou em 200 mil, e também do prazo da entrega, que passou para março do ano que vem.").starts_with("Claro"));
+    }
+
+    #[test]
+    fn facts_are_regrouped_by_their_moments() {
+        let big = vec![
+            Part { start: 0.0, end: 590.0, text: "- Abertura [0:10]\n- Orçamento [5:00]\n- Sem momento".into() },
+            Part { start: 600.0, end: 1200.0, text: "- Prazo [10:30]\n\n- Fornecedor [19:00]".into() },
+        ];
+        let listed = timed_facts(&big);
+        assert_eq!(listed.len(), 5);
+        assert_eq!(listed[2].0, 0.0, "no moment: its part's start");
+        let small = vec![
+            Part { start: 0.0, end: 290.0, text: String::new() },
+            Part { start: 300.0, end: 890.0, text: String::new() },
+            Part { start: 900.0, end: 1200.0, text: String::new() },
+        ];
+        let by_part = regroup_facts(&listed, &small);
+        assert_eq!(by_part[0], "- Abertura [0:10]\n- Sem momento");
+        assert_eq!(by_part[1], "- Orçamento [5:00]\n- Prazo [10:30]");
+        assert_eq!(by_part[2], "- Fornecedor [19:00]");
+    }
+
+    #[test]
+    fn the_next_part_hears_the_subjects_so_far() {
+        let order = vec!["Assuntos".to_string(), "Decisões".to_string(), "Próximos passos".to_string()];
+        let parts = vec![
+            "Abertura.\n\n## Orçamento da obra\n- Ficou em 200 mil [1:00]\n\n## Decisões\n- Nada registrado.\n\n## Assuntos: Fornecedores\n- Dois orçamentos [3:00]".to_string(),
+            part_not_noted(600.0, 1200.0, "o servidor não respondeu."),
+            "Mais.\n\n## orçamento da obra:\n- Revisto [21:00]\n\n## Vazio\n- Nada registrado.".to_string(),
+        ];
+        let got = subjects_so_far(&parts, &order, Some("Assuntos"));
+        assert_eq!(got, vec!["Orçamento da obra".to_string(), "Fornecedores".to_string()]);
+        assert!(subjects_so_far(&[], &order, Some("Assuntos")).is_empty());
     }
 
     #[test]
