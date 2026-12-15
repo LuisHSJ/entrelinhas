@@ -493,6 +493,54 @@ impl MeetingRecorderState {
         true
     }
 
+    /// The meeting being recorded, as it stands, for its own screen. It reaches the
+    /// database only when it stops, so until then this is what there is to show:
+    /// title, start, the notes and markers so far.
+    pub fn live_record(&self, id: &str) -> Option<crate::db::MeetingRecord> {
+        if !self.is_recording() || self.session_id.as_deref() != Some(id) {
+            return None;
+        }
+        Some(crate::db::MeetingRecord {
+            id: id.to_string(),
+            title: self.title.clone().unwrap_or_else(|| "Reunião".to_string()),
+            started_at: self.started_at_iso.clone().unwrap_or_default(),
+            ended_at: None,
+            scheduled_start: None,
+            scheduled_end: None,
+            duration_seconds: self.active_seconds(),
+            word_count: 0,
+            app_name: self.app_name.clone(),
+            conferencing_url: self.detect_url.clone(),
+            organizer: None,
+            calendar_name: None,
+            location: None,
+            calendar_account: None,
+            is_recurring: false,
+            summary: None,
+            enhanced_notes: None,
+            user_notes: Some(self.notes.clone()).filter(|n| !n.trim().is_empty()),
+            post_meeting_notes: None,
+            action_items: Vec::new(),
+            bookmarks: self
+                .bookmarks
+                .iter()
+                .map(|b| crate::db::Bookmark { label: b.label.clone(), seconds: b.seconds })
+                .collect(),
+            people: Vec::new(),
+            transcript_md: None,
+            refined_transcript_md: None,
+            speaker_aliases: std::collections::HashMap::new(),
+            has_audio: false,
+            audio_path: None,
+            folder_id: None,
+            pinned: false,
+            template_id: None,
+            active_jsonl_path: None,
+            tags: Vec::new(),
+            enhanced_notes_engine: None,
+        })
+    }
+
     pub fn snapshot(&self, available_mics: Vec<MicSummary>) -> Option<LiveMeetingSnapshot> {
         let phase = self.phase?;
         let active = self.active_seconds();
@@ -554,6 +602,19 @@ impl MeetingRecorderState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_meeting_being_recorded_has_a_screen_before_it_is_saved() {
+        let mut rec = MeetingRecorderState::default();
+        assert!(rec.live_record("x").is_none(), "nothing is recording");
+        let id = rec.start_session("Planejamento".into(), Some("Teams".into()), None, None, false);
+        assert!(rec.update_notes(None, "- Decidimos lançar na sexta".into()));
+        let live = rec.live_record(&id).expect("the recording in progress");
+        assert_eq!(live.title, "Planejamento");
+        assert_eq!(live.user_notes.as_deref(), Some("- Decidimos lançar na sexta"));
+        assert!(live.ended_at.is_none());
+        assert!(rec.live_record("another-meeting").is_none(), "only the one being recorded");
+    }
 
     #[test]
     fn interpreted_lines_join_the_transcript_in_time() {

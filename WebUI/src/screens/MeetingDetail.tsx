@@ -96,7 +96,9 @@ const readExportWith = () => {
   return { transcript: saved.includes("transcript"), notes: saved.includes("notes") };
 };
 
-function span(s: number): string {
+// Durations come in fractional seconds ("29.918139"): whole seconds are shown.
+export function span(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
   if (s < 60) return `${s}s`;
   const m = Math.round(s / 60);
   if (m < 60) return `${m} min`;

@@ -381,10 +381,13 @@ pub async fn handle(
         }
         "meetings.detail" => {
             let id = req_str(params, "id")?;
-            let rec = state
-                .store
-                .get_meeting(&id)?
-                .ok_or_else(|| BridgeError::new("Reunião não encontrada"))?;
+            // The meeting being recorded is saved only when it stops; until then its
+            // screen shows it as it stands (the side bar's "Gravando reunião" opens it).
+            let live = || state.meeting.lock().ok().and_then(|m| m.live_record(&id));
+            let rec = match state.store.get_meeting(&id)? {
+                Some(rec) => rec,
+                None => live().ok_or_else(|| BridgeError::new("Reunião não encontrada"))?,
+            };
             let mut detail = rec.to_detail();
             detail.is_enhancing_notes = state
                 .enhancing_meeting_ids

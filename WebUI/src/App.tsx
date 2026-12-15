@@ -127,8 +127,10 @@ const time = formatFeedTime;
 /** "#hire" → "hire": a search for tags only. null when the query isn't a tag search. */
 const tagQuery = (q: string): string | null => (q.trim().startsWith("#") ? q.trim().replace(/^#+/, "").toLowerCase() : null);
 
-function duration(s: number | null): string {
-  if (!s || s <= 0) return "";
+export function duration(seconds: number | null): string {
+  // Fractional seconds would show as "0:29.918139".
+  const s = Math.round(seconds ?? 0);
+  if (s <= 0) return "";
   if (s < 60) return `0:${String(s).padStart(2, "0")}`;
   const m = Math.floor(s / 60);
   if (m < 60) return s < 600 ? `${m}:${String(s % 60).padStart(2, "0")}` : `${m}m`;
