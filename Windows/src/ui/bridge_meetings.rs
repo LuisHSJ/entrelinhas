@@ -342,6 +342,7 @@ pub async fn handle(
                 false
             };
             if ok {
+                state.save_meeting_notes_for_recovery();
                 state.push("meeting.changed", Value::Null);
             }
             Ok(json!({ "ok": ok }))
@@ -479,13 +480,21 @@ pub async fn handle(
         "meetings.notes" => {
             let text = req_str(params, "text")?;
             let session = opt_str(params, "session");
-            let ok = state
+            // The recording these notes belong to, so a window can tell them apart.
+            let written = state
                 .meeting
                 .lock()
-                .map(|mut m| m.update_notes(session.as_deref(), text))
-                .unwrap_or(false);
-            if ok {
+                .ok()
+                .and_then(|mut m| {
+                    m.update_notes(session.as_deref(), text.clone())
+                        .then(|| m.started_at_iso.clone())
+                });
+            let ok = written.is_some();
+            if let Some(started_at) = written {
                 state.save_meeting_notes_for_recovery();
+                // Every window keeps its own copy of the live meeting; this keeps
+                // them current without the full reload "meeting.changed" causes.
+                state.push("meeting.notes", json!({ "session": started_at, "text": text }));
             }
             Ok(json!({ "ok": ok }))
         }
@@ -640,7 +649,7 @@ pub async fn handle(
         "meetings.regenerateNotes" => {
             let id = req_str(params, "id")?;
             let template_id = opt_str(params, "templateId");
-            let mut rec = state
+            let rec = state
                 .store
                 .get_meeting(&id)?
                 .ok_or_else(|| BridgeError::new("Reunião não encontrada"))?;
@@ -689,13 +698,38 @@ pub async fn handle(
                     MeetingSummaryStyle::from_wire(&s.meeting_summary_style),
                 )
                 .await;
+            // The meeting as it is now: the user may have edited it while the AI wrote.
+            let title_at_start = rec.title.clone();
+            let mut rec = state.store.get_meeting(&id)?.unwrap_or(rec);
+            // An AI that failed or was stopped doesn't take a good ata away: the plain notes
+            // only replace notes that were plain already.
+            if crate::meetings::keep::ai_failed(synth.engine_name.as_deref())
+                && crate::meetings::keep::notes_worth_keeping(&rec)
+            {
+                let why = synth
+                    .engine_name
+                    .as_deref()
+                    .and_then(|e| e.strip_prefix(crate::app_state::AI_NOTES_FAILED))
+                    .unwrap_or("")
+                    .trim()
+                    .trim_end_matches('.');
+                drop(_enhancing_guard);
+                return Err(BridgeError::new(if why == crate::app_state::NOTES_STOPPED {
+                    "A IA foi parada. A ata anterior foi mantida.".to_string()
+                } else {
+                    format!("A IA não escreveu uma ata nova ({why}). A ata anterior foi mantida.")
+                }));
+            }
             rec.template_id = Some(tpl.id);
             if let Some(title) = synth.suggested_title {
-                rec.title = title;
+                if rec.title == title_at_start {
+                    rec.title = title;
+                }
             }
             rec.summary = Some(synth.summary);
             rec.enhanced_notes = Some(synth.enhanced_notes);
             rec.enhanced_notes_engine = synth.engine_name;
+            let old_tasks = std::mem::take(&mut rec.action_items);
             rec.action_items = synth
                 .action_items
                 .into_iter()
@@ -708,12 +742,33 @@ pub async fn handle(
                     seconds: a.seconds,
                 })
                 .collect();
+            crate::meetings::keep::carry_done(&mut rec.action_items, &old_tasks);
             state.store.insert_meeting(&rec)?;
             let _ = state.archive.write_meeting(&rec);
             state.memory.index_meeting(&rec);
             let detail = rec.to_detail();
             drop(_enhancing_guard);
             Ok(serde_json::to_value(detail)?)
+        }
+        "meetings.restoreNotes" => {
+            // "Desfazer" after "Refazer": the ata, its tasks and engine as they were before.
+            let id = req_str(params, "id")?;
+            let mut rec = state
+                .store
+                .get_meeting(&id)?
+                .ok_or_else(|| BridgeError::new("Reunião não encontrada"))?;
+            rec.summary = opt_str(params, "summary");
+            rec.enhanced_notes = opt_str(params, "enhancedNotes");
+            rec.enhanced_notes_engine = opt_str(params, "enhancedNotesEngine");
+            rec.template_id = opt_str(params, "templateId");
+            if let Some(items) = params.get("actionItems") {
+                rec.action_items = serde_json::from_value(items.clone())?;
+            }
+            state.store.insert_meeting(&rec)?;
+            let _ = state.archive.write_meeting(&rec);
+            state.memory.index_meeting(&rec);
+            state.push("meeting.changed", Value::Null);
+            Ok(serde_json::to_value(rec.to_detail())?)
         }
         "meetings.importAudio" => {
             let files = pick_open_files(

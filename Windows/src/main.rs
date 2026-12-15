@@ -12,7 +12,9 @@ use entrelinhas::app_state::AppState;
 use entrelinhas::e2e_tour::run_visual_tour;
 use entrelinhas::paths::AppPaths;
 use entrelinhas::settings::SettingsManager;
-use entrelinhas::win32::single_instance::{notify_existing_instance, SingleInstanceGuard};
+use entrelinhas::win32::single_instance::{
+    ask_running_instance_to_quit, listen_for_quit_requests, notify_existing_instance, SingleInstanceGuard,
+};
 
 fn init_logging() {
     // The log file lives in the data folder; without one (paths unresolved) only stderr is used.
@@ -48,6 +50,11 @@ fn main() -> ExitCode {
                 })
                 .cloned()
         });
+
+    // The uninstaller's way to close the app without killing it (see `listen_for_quit_requests`).
+    if args.iter().any(|a| a == "--quit") {
+        return if ask_running_instance_to_quit() { ExitCode::SUCCESS } else { ExitCode::from(1) };
+    }
 
     if args.iter().any(|a| a == "--mcp") {
         return match run_mcp_mode() {
@@ -186,5 +193,9 @@ fn run_gui_inner(open_url: Option<String>) -> anyhow::Result<()> {
     }
     state.recover_interrupted_meetings();
     state.start_update_checks();
+    {
+        let st = std::sync::Arc::clone(&state);
+        listen_for_quit_requests(move || st.emit_host(entrelinhas::app_state::HostEvent::Quit));
+    }
     entrelinhas::ui::windows::run_gui_app(state, None)
 }

@@ -42,7 +42,7 @@ impl From<serde_json::Error> for BridgeError {
 }
 
 /// Exact 1:1 mirror of `BRIDGE_METHODS` in `WebUI/src/bridge.ts` (199 methods).
-pub const SUPPORTED_BRIDGE_METHODS: [&str; 205] = [
+pub const SUPPORTED_BRIDGE_METHODS: [&str; 206] = [
     "search.content",
     "meetings.export",
     "meetings.cancelNotes",
@@ -92,6 +92,7 @@ pub const SUPPORTED_BRIDGE_METHODS: [&str; 205] = [
     "meetings.toggleActionItem",
     "meetings.renameSpeaker",
     "meetings.regenerateNotes",
+    "meetings.restoreNotes",
     "meetings.importAudio",
     "templates.list",
     "templates.save",
@@ -250,13 +251,14 @@ pub const SUPPORTED_BRIDGE_METHODS: [&str; 205] = [
     "onboarding.finish",
 ];
 
-/// Exact 1:1 mirror of `PUSH_EVENTS` in `WebUI/src/bridge.ts` (19 events).
-pub const SUPPORTED_PUSH_EVENTS: [&str; 19] = [
+/// Exact 1:1 mirror of `PUSH_EVENTS` in `WebUI/src/bridge.ts` (20 events).
+pub const SUPPORTED_PUSH_EVENTS: [&str; 20] = [
     "feed.changed",
     "import.progress",
     "recording.changed",
     "mic.level",
     "meeting.changed",
+    "meeting.notes",
     "companion.mode",
     "meeting.level",
     "mcp.changed",
@@ -569,6 +571,7 @@ pub async fn dispatch_bridge_rpc(
         | "meetings.toggleActionItem"
         | "meetings.renameSpeaker"
         | "meetings.regenerateNotes"
+        | "meetings.restoreNotes"
         | "meetings.importAudio"
         | "templates.list"
         | "templates.save"

@@ -212,6 +212,8 @@ export const MOCK_SNAPSHOT: HomeSnapshot = {
 const minutesFromNow = (m: number) => new Date(Date.now() + m * 60_000).toISOString();
 
 const mockLive = { paused: false, micUid: null as string | null, recordingOverride: false, continuingId: null as string | null };
+/** Notes written during the mock recording (none yet: the sample notes show). */
+let mockLiveNotes: string | null = null;
 const mockMics = [{ uid: "builtin", name: "Microfone (Realtek(R) Audio)" }, { uid: "headset", name: "Headset (Jabra Evolve2 65)" }, { uid: "shure", name: "Shure MV7+" }];
 const mockDisplays: DisplayOption[] = [
   { id: 1, name: "Tela do notebook", isPrimary: true },
@@ -236,7 +238,7 @@ function mockMeetings(): MeetingsToday {
             liveTranscriber: mockTranscriber(),
             paused: mockLive.paused, activeSeconds: 726, clockStartedAt: minutesFromNow(-12.1), mics: mockMics, micUid: mockLive.micUid, activeMicUid,
             meetingId: mockLive.continuingId ?? "2", eventId: continuingItem ? null : "e2",
-            notes: continuingItem?.notesPreview ?? "- O atraso maior é a integração com o TMS\n- Pedir o acesso ao sandbox" }
+            notes: mockLiveNotes ?? continuingItem?.notesPreview ?? "- O atraso maior é a integração com o TMS\n- Pedir o acesso ao sandbox" }
         : live === "processing"
           ? { phase: "processing" as const, meetingId: "2", title: "Nordfrete — piloto de rastreamento", appName: "Google Meet", startedAt: null, status: "Escrevendo a ata",
               processing: [{ title: "Terminando a transcrição", state: "complete" as const }, { title: "Identificando quem falou", state: "active" as const }, { title: "Resumo e tarefas", state: "pending" as const }] }
@@ -2595,7 +2597,15 @@ export async function mock(method: string, params: unknown): Promise<unknown> {
       });
       return mockMeetings();
     }
-    case "meetings.notes":
+    case "meetings.notes": {
+      // Like the app: keep them, and tell every window.
+      const p: { text?: unknown; session?: unknown } = typeof params === "object" && params !== null ? params : {};
+      const text = typeof p.text === "string" ? p.text : "";
+      const session = typeof p.session === "string" ? p.session : null;
+      mockLiveNotes = text;
+      queueMicrotask(() => window.__resonantPush?.("meeting.notes", { session, text }));
+      return { ok: true };
+    }
     case "meetings.bookmark":
     case "meetings.audioSettings":
       return { ok: true };
@@ -3373,7 +3383,12 @@ export async function mock(method: string, params: unknown): Promise<unknown> {
     case "meetings.update":
     case "meetings.toggleActionItem":
     case "meetings.renameSpeaker":
-      return mockMeetingDetail((params as { id: string }).id);
+    case "meetings.restoreNotes": {
+      const p = params as { id: string; enhancedNotes?: string };
+      // Like the app: an ata edited by hand is marked so ("Refazer" then asks first).
+      if (method === "meetings.update" && p.enhancedNotes !== undefined) mockEnhancedEngineByMeeting[p.id] = "Editada por você";
+      return mockMeetingDetail(p.id);
+    }
     case "meetings.regenerateNotes": {
       const id = (params as { id: string }).id;
       mockEnhancedEngineByMeeting[id] = mockResolve("meetings").label;

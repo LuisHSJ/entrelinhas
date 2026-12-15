@@ -79,6 +79,13 @@ const MINOR_TITLE_CASE_WORDS: &[&str] = &[
 ];
 
 const LEAD_IN_PHRASES: &[&str] = &[
+    "por favor",
+    "você pode",
+    "voce pode",
+    "pode",
+    "agora",
+    "então",
+    "entao",
     "i would like you to",
     "i'd like you to",
     "i want you to",
@@ -338,6 +345,8 @@ impl SelectionTransformSupport {
         if normalized.is_empty() || is_chained_command(&normalized) {
             return None;
         }
+        // Said in Portuguese: the same commands, in the words the English ones are matched by.
+        let normalized = portuguese_command(&normalized).map_or(normalized, str::to_string);
 
         if is_uppercase_command(&normalized) {
             return Some(FastPathResult {
@@ -740,6 +749,94 @@ fn stripping_spoken_command_lead_in(text: &str) -> String {
         working = remainder;
     }
     working.trim().to_string()
+}
+
+/// The first word of an editing command said in Portuguese ("deixa mais curto", "traduz para o
+/// inglês", "coloca em maiúsculas"), in the forms people say it.
+const PT_COMMAND_VERBS: &[&str] = &[
+    "deixa", "deixe", "coloca", "coloque", "põe", "poe", "ponha", "passa", "passe", "transforma",
+    "transforme", "converte", "converta", "faz", "faça", "faca", "tira", "tire", "remove", "remova",
+    "apaga", "apague", "ordena", "ordene", "numera", "numere", "junta", "junte", "escreve", "escreva",
+    "reescreve", "reescreva", "formata", "formate", "muda", "mude", "troca", "troque", "traduz",
+    "traduza", "resume", "resuma", "corrige", "corrija", "encurta", "encurte", "melhora", "melhore",
+    "formaliza", "torna", "torne", "simplifica", "simplifique", "expande", "expanda", "revisa",
+    "revise", "organiza", "organize", "separa", "separe", "reescrever", "traduzir", "resumir",
+    "corrigir", "encurtar", "simplificar", "revisar", "formalizar", "make", "rewrite", "translate",
+    "shorten", "fix", "summarize", "turn", "change", "convert", "format", "remove", "sort",
+];
+
+/// Verbs that only ever mean "edit this" (nobody dictates a sentence that starts with
+/// "reescreva"): with no AI to ask, these are surely a command.
+const EDIT_ONLY_VERBS: &[&str] = &[
+    "reescreve", "reescreva", "traduz", "traduza", "resume", "resuma", "corrige", "corrija",
+    "encurta", "encurte", "formaliza", "simplifica", "simplifique", "revisa", "revise", "reescrever",
+    "traduzir", "resumir", "corrigir", "encurtar", "simplificar", "revisar", "formalizar", "rewrite",
+    "translate", "shorten", "summarize",
+];
+
+fn first_word_of_command(spoken: &str) -> Option<(String, usize)> {
+    let normalized = normalize_fast_path_command(spoken);
+    let lower = normalized.to_lowercase();
+    let count = lower.split_whitespace().count();
+    let first = lower.split_whitespace().next()?.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    (count <= 25).then_some((first, count))
+}
+
+/// Whether what was said over a selection may be an order to change it rather than new words to
+/// put in its place: short, and opening with an editing verb. The AI then has the last word
+/// (it answers when it isn't one), so saying a sentence over a selection still replaces it.
+pub fn looks_like_spoken_command(spoken: &str) -> bool {
+    first_word_of_command(spoken).is_some_and(|(first, _)| PT_COMMAND_VERBS.contains(&first.as_str()))
+}
+
+/// Whether it can only be a command ("reescreva…", "traduz…"), with no AI to ask.
+pub fn surely_spoken_command(spoken: &str) -> bool {
+    first_word_of_command(spoken).is_some_and(|(first, _)| EDIT_ONLY_VERBS.contains(&first.as_str()))
+}
+
+/// A command said in Portuguese, as the English words the fast path knows; None when it is
+/// not one of those (it may still be one for the AI).
+fn portuguese_command(normalized: &str) -> Option<&'static str> {
+    let lower = normalized.to_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    let first = words.first()?.trim_matches(|c: char| !c.is_alphanumeric());
+    if words.len() > 10 || !(PT_COMMAND_VERBS.contains(&first) || matches!(first, "em" | "tudo" | "sem")) {
+        return None;
+    }
+    let has = |s: &str| lower.contains(s);
+    let removing = matches!(first, "tira" | "tire" | "remove" | "remova" | "apaga" | "apague" | "sem");
+    if removing {
+        return if has("emoji") {
+            Some("remove emojis")
+        } else if has("travess") {
+            Some("remove dashes")
+        } else if has("marcador") || has("tópico") || has("topico") || has("numera") {
+            Some("remove bullets")
+        } else if has("quebra") || has("linhas") {
+            Some("join lines")
+        } else {
+            None
+        };
+    }
+    if has("primeira letra") || has("primeiras letras") || has("iniciais") || has("formato de título") {
+        Some("title case")
+    } else if has("maiúscul") || has("maiuscul") || has("caixa alta") {
+        Some("all caps")
+    } else if has("minúscul") || has("minuscul") || has("caixa baixa") {
+        Some("lowercase")
+    } else if has("ordem alfabética") || has("ordem alfabetica") || matches!(first, "ordena" | "ordene") {
+        Some("alphabetize")
+    } else if has("numerad") || matches!(first, "numera" | "numere") {
+        Some("numbered list")
+    } else if has("marcador") || has("tópicos") || has("topicos") || has("em lista") {
+        Some("bullet list")
+    } else if has("um parágrafo") || has("um paragrafo") || has("um só parágrafo") || has("parágrafo único") {
+        Some("one paragraph")
+    } else if matches!(first, "junta" | "junte") && has("linha") {
+        Some("join lines")
+    } else {
+        None
+    }
 }
 
 fn is_chained_command(normalized: &str) -> bool {
@@ -1572,6 +1669,35 @@ fn mirror_casing(matched: &str, replacement: &str) -> String {
         }
     }
     replacement.to_string()
+}
+
+#[cfg(test)]
+mod portuguese_tests {
+    use super::*;
+
+    fn apply(cmd: &str, text: &str) -> Option<String> {
+        SelectionTransformSupport::apply_local_fast_path(cmd, text).map(|r| r.text)
+    }
+
+    #[test]
+    fn portuguese_commands_take_the_fast_path() {
+        assert_eq!(apply("Deixa em maiúsculas.", "olá mundo").as_deref(), Some("OLÁ MUNDO"));
+        assert_eq!(apply("coloca tudo em caixa baixa", "OLÁ").as_deref(), Some("olá"));
+        assert_eq!(apply("Por favor, tira os emojis", "oi 😀 tudo bem").as_deref(), Some("oi tudo bem"));
+        assert_eq!(apply("ordena em ordem alfabética", "pera\nbanana\nabacate").as_deref(), Some("abacate\nbanana\npera"));
+        assert!(apply("transforma em lista numerada", "um. dois. três.").is_some());
+        assert!(apply("deixa mais curto", "um texto longo").is_none(), "left for the AI");
+    }
+
+    #[test]
+    fn a_sentence_said_over_a_selection_is_not_a_command() {
+        assert!(!looks_like_spoken_command("A reunião ficou para quinta-feira"));
+        assert!(looks_like_spoken_command("deixa isto mais formal"));
+        assert!(looks_like_spoken_command("Traduz para o inglês."));
+        assert!(surely_spoken_command("Traduz para o inglês."));
+        assert!(surely_spoken_command("Traduzir para o inglês"));
+        assert!(!surely_spoken_command("passa aqui amanhã"), "may be words to put in its place");
+    }
 }
 
 #[cfg(test)]

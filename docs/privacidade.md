@@ -58,12 +58,18 @@ consegue ler. Se o computador sai de casa, ligue a criptografia do disco (BitLoc
 Os dois ficam só no computador e se ligam ou desligam em Configurações › Privacidade:
 
 - **Contexto do app** (vem ligado): ao ditar, lê o nome do app, o título da janela, o texto
-  selecionado e o que está em volta do cursor, para acertar o formato do texto.
+  selecionado e o começo do campo em que você dita (até 2.048 caracteres), para acertar o formato
+  do texto. Campos de senha nunca são lidos.
 - **Contexto da tela** (vem desligado): a cada minuto, anota o app em uso, o título da janela e o
   endereço, quando ele aparece no título. Não tira foto da tela nem lê o conteúdo.
 
 Gerenciadores de senha (1Password, Bitwarden, KeePass, LastPass) ficam de fora, e você pode
-acrescentar outros apps à lista.
+acrescentar outros apps à lista (vale para os dois).
+
+O texto colado pelo ditado passa pela área de transferência só pelo tempo de colar. Ele é marcado
+para não entrar no histórico do Windows (Win+V) nem na área de transferência na nuvem da conta
+Microsoft. O que o Entrelinhas copia de propósito ("Copiar") fica no histórico, mas também não vai
+para a nuvem.
 
 Quando uma IA na nuvem revisa o ditado, ela recebe o texto, o nome do app e as palavras do seu
 dicionário. Um comando de voz enviado a um webhook seu pode levar também o título da janela e o
@@ -78,10 +84,13 @@ consultar: se ele roda na nuvem, o conteúdo vai para lá.
 ## Apagar
 
 - **Excluir um item** apaga também a gravação e a nota em Markdown.
-- **Tempo de histórico:** ao abrir, o app apaga os itens com mais de 90 dias, com a gravação e a
-  nota. Dá para mudar o prazo, ou guardar para sempre, em Privacidade.
+- **Tempo de histórico:** ao abrir e depois uma vez por dia, o app apaga os itens com mais de 90
+  dias, com a gravação e a nota. Dá para mudar o prazo, ou guardar para sempre, em Privacidade; um
+  prazo novo vale em poucos minutos.
 - **Apagar dados locais:** em Privacidade, remove ditados, memos, reuniões, gravações, notas em
-  Markdown e vozes. As configurações e as chaves ficam.
+  Markdown e vozes, e também o vocabulário, os links, as pastas, as regras de organização e o que
+  o app aprendeu do seu jeito de escrever. As configurações e as chaves ficam.
+- O que é apagado é sobrescrito no arquivo do banco, não só marcado como livre.
 - Um áudio seu que você importou nunca é apagado: o app só remove as gravações que ele mesmo fez.
 - **O que não vira item não fica:** o áudio de um comando de voz, ou de um ditado cancelado, vazio
   ou que falhou, é apagado na hora.

@@ -58,8 +58,8 @@ fn windows_bridge_matches_webui_ts_contract_1_to_1() {
     let ts_methods = extract_ts_array_strings(&ts_src, "BRIDGE_METHODS");
     let ts_events = extract_ts_array_strings(&ts_src, "PUSH_EVENTS");
 
-    assert_eq!(ts_methods.len(), 205, "Expected 205 BRIDGE_METHODS in bridge.ts");
-    assert_eq!(ts_events.len(), 19, "Expected 19 PUSH_EVENTS in bridge.ts");
+    assert_eq!(ts_methods.len(), 206, "Expected 206 BRIDGE_METHODS in bridge.ts");
+    assert_eq!(ts_events.len(), 20, "Expected 20 PUSH_EVENTS in bridge.ts");
 
     let ts_method_set: BTreeSet<String> = ts_methods.iter().cloned().collect();
     let rs_method_set: BTreeSet<String> = SUPPORTED_BRIDGE_METHODS

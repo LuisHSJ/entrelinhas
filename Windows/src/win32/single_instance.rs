@@ -1,7 +1,9 @@
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, IsIconic, PostMessageW, RegisterWindowMessageW, SetForegroundWindow, ShowWindow,
     SW_RESTORE, SW_SHOW,
@@ -51,6 +53,40 @@ impl Drop for SingleInstanceGuard {
                 let _ = CloseHandle(self.handle);
             }
         }
+    }
+}
+
+/// Signalled by `entrelinhas.exe --quit` (the uninstaller runs it) so the running app quits the
+/// normal way: a meeting being recorded is closed and kept, instead of the process being killed.
+const QUIT_EVENT: &str = "Local\\EntrelinhasQuit";
+
+/// Asks the running Entrelinhas to quit. False when none is listening.
+pub fn ask_running_instance_to_quit() -> bool {
+    let name = to_wide(QUIT_EVENT);
+    let Ok(handle) = (unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(name.as_ptr())) }) else {
+        return false;
+    };
+    let asked = unsafe { SetEvent(handle) }.is_ok();
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    asked
+}
+
+/// Runs `on_quit` (once) when another process asks this one to quit with `--quit`.
+pub fn listen_for_quit_requests(on_quit: impl FnOnce() + Send + 'static) {
+    let spawned = std::thread::Builder::new().name("quit-listener".into()).spawn(move || {
+        let name = to_wide(QUIT_EVENT);
+        let Ok(handle) = (unsafe { CreateEventW(None, false, false, PCWSTR(name.as_ptr())) }) else {
+            tracing::warn!("could not listen for quit requests");
+            return;
+        };
+        unsafe { WaitForSingleObject(handle, INFINITE) };
+        tracing::info!("asked to quit by another process (uninstaller)");
+        on_quit();
+    });
+    if let Err(err) = spawned {
+        tracing::warn!(error = %err, "could not listen for quit requests");
     }
 }
 

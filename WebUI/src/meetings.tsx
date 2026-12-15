@@ -104,17 +104,38 @@ export function MeetingsProvider({ children }: { children: ReactNode }) {
   // Newest request wins: a refresh that started before Record/Stop and lands
   // after it must not put the old state back.
   const seq = useRef(0);
+  // The newest notes this window knows of, and the last request started before
+  // them: a reply to an older request still carries the notes from before.
+  const notes = useRef<{ session: string | null; text: string; after: number } | null>(null);
+  const withNotes = useCallback((d: MeetingsToday, mine: number): MeetingsToday => {
+    const n = notes.current;
+    if (!n || mine > n.after || !d.live || (d.live.startedAt ?? null) !== n.session) return d;
+    return { ...d, live: { ...d.live, notes: n.text } };
+  }, []);
   const apply = useCallback((p: Promise<MeetingsToday>) => {
     const mine = ++seq.current;
-    return p.then((d) => { if (mine === seq.current) setData(d); });
-  }, []);
+    return p.then((d) => { if (mine === seq.current) setData(withNotes(d, mine)); });
+  }, [withNotes]);
   const load = useCallback(() => apply(call("meetings.today")), [apply]);
+  // Notes are kept here as they are written, not only at the next reload, so an
+  // editor opened again (panel closed and reopened) starts from them and not
+  // from what the meeting held when it started.
+  const noteNotes = useCallback((session: string | null, text: string) => {
+    notes.current = { session, text, after: seq.current };
+    setData((d) => (d ? withNotes(d, seq.current) : d));
+  }, [withNotes]);
   useEffect(() => {
     load();
     const id = setInterval(load, 60_000);
-    const off = onPush((e) => { if (e.name === "meeting.changed") load(); });
-    return () => { clearInterval(id); off(); };
-  }, [load]);
+    const off = onPush((e) => {
+      if (e.name === "meeting.changed") load();
+      // While this window still has edits on the way, it already holds the
+      // newest text: an echo of an older one would put that back for a moment.
+      else if (e.name === "meeting.notes" && !notesDraft.sending) noteNotes(e.payload.session, e.payload.text);
+    });
+    const offSent = notesDraft.onSent(noteNotes);
+    return () => { clearInterval(id); off(); offSent(); };
+  }, [load, noteNotes]);
 
   const live = data?.live;
   const recording = live?.phase === "recording" || live?.phase === "starting";
@@ -178,7 +199,16 @@ export function MeetingsProvider({ children }: { children: ReactNode }) {
 // isn't lost. Each write names its recording (startedAt) so a late write can't
 // land in the next one.
 let pendingNotes: { text: string; session: string | null; timer: ReturnType<typeof setTimeout> } | null = null;
+const notesSent = new Set<(session: string | null, text: string) => void>();
+let notesInFlight = 0;
 export const notesDraft = {
+  /** True while an edit sent from this window hasn't been answered yet. */
+  get sending(): boolean { return notesInFlight > 0; },
+  /** Called with each edit as it is sent. Returns the way to stop. */
+  onSent(fn: (session: string | null, text: string) => void): () => void {
+    notesSent.add(fn);
+    return () => { notesSent.delete(fn); };
+  },
   /** True while an edit typed here hasn't been sent yet. */
   get pending(): boolean { return pendingNotes !== null; },
   set(text: string, session: string | null) {
@@ -190,7 +220,11 @@ export const notesDraft = {
     const { text, session, timer } = pendingNotes;
     clearTimeout(timer);
     pendingNotes = null;
-    return call("meetings.notes", { text, session }).catch(() => undefined);
+    for (const fn of notesSent) fn(session, text);
+    notesInFlight += 1;
+    return call("meetings.notes", { text, session })
+      .catch(() => undefined)
+      .finally(() => { notesInFlight -= 1; });
   },
 };
 

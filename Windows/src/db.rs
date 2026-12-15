@@ -709,7 +709,8 @@ impl DataStore {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
-             PRAGMA foreign_keys = ON;",
+             PRAGMA foreign_keys = ON;
+             PRAGMA secure_delete = ON;",
         )
         .context("configure SQLite pragmas")?;
 
@@ -2181,8 +2182,22 @@ impl DataStore {
              DELETE FROM webhook_deliveries;
              COMMIT;",
         )?;
+        // What was deleted is overwritten (`secure_delete`); the write-ahead log and the free
+        // pages still hold old copies until they are emptied and the file is rebuilt.
+        if let Err(err) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;") {
+            tracing::warn!(error = %err, "could not compact the database after clearing it");
+        }
         self.company_graph_revision.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+
+    /// After deleting old items: the write-ahead log keeps copies of what was deleted until it
+    /// is emptied (the database file itself overwrites them, see `secure_delete`).
+    pub fn flush_deleted(&self) {
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(err) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
+            tracing::warn!(error = %err, "could not empty the database log");
+        }
     }
 }
 

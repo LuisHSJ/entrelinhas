@@ -293,6 +293,24 @@ export function MeetingsSettings({ onBack, onOpenServices }: { onBack?: () => vo
             <AskTemplatesManager recipes={askRecipes} onRecipesChange={setAskRecipes} />
           </SettingsSection>
 
+          {isWindowsPlatform() ? (
+          /* Recognizing voices isn't built on Windows yet (the voices are kept, never matched):
+             only a way to delete what an older version recorded. */
+          voice && (voice.hasVoiceProfile || voice.voiceprintCount > 0) && (
+          <SettingsSection id="sec-voice-id-speaker-learning" title="Vozes guardadas" description="O reconhecimento de quem fala pela voz ainda não funciona no Windows. Estas vozes foram gravadas antes e não são usadas.">
+            {voice.hasVoiceProfile && (
+              <SettingsRow title="A sua voz" description="A amostra da sua voz gravada neste computador.">
+                <ConfirmButton className="btn g sm" question="Excluir a sua voz?" onConfirm={() => void call("voice.deleteProfile").then(setVoice)}>Excluir</ConfirmButton>
+              </SettingsRow>
+            )}
+            {voice.voiceprintCount > 0 && (
+              <SettingsRow title="Vozes de participantes" description={voice.voiceprintCount === 1 ? "1 voz guardada." : `${voice.voiceprintCount} vozes guardadas.`}>
+                <ConfirmButton className="btn g sm" question="Apagar as vozes?" onConfirm={() => void call("voice.resetVoiceprints").then(setVoice)}>Apagar</ConfirmButton>
+              </SettingsRow>
+            )}
+          </SettingsSection>
+          )
+          ) : (
           <SettingsSection id="sec-voice-id-speaker-learning" title="Identificação de voz e participantes" description="Distingue a sua voz da voz das pessoas com quem você se reúne.">
           {voice && (
             <div className="voice-ring-card">
@@ -372,6 +390,7 @@ export function MeetingsSettings({ onBack, onOpenServices }: { onBack?: () => vo
               <button type="button" className="btn s sm" onClick={() => void call("voice.resetVoiceprints").then(setVoice)}>Redefinir impressões</button>
             </SettingsRow>
           </SettingsSection>
+          )}
 
           <SettingsSection id="sec-post-meeting-webhooks" title="Webhooks após a reunião" description="Envia as reuniões terminadas para um endereço que você escolher.">
             <ToggleRow s={s} k="meetingWebhookEnabled" update={update} title="Enviar webhook após as reuniões" description="Envia (POST) os dados, a ata e a transcrição da reunião terminada para o seu endpoint." />

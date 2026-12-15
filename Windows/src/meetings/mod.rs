@@ -2,6 +2,7 @@ pub mod ask;
 pub mod calendar;
 pub mod detector;
 pub mod export;
+pub mod keep;
 pub mod live;
 pub mod local_notes;
 pub mod long_notes;

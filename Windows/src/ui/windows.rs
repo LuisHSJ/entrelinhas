@@ -1455,6 +1455,7 @@ pub fn run_gui_app(state: Arc<AppState>, quit_flag: Option<Arc<std::sync::atomic
                                     if let Ok(mut m) = state.meeting.lock() {
                                         m.add_bookmark(None);
                                     }
+                                    state.save_meeting_notes_for_recovery();
                                     state.push("meeting.changed", Value::Null);
                                 }
                                 TrayAction::ToggleCaptions => {

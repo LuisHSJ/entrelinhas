@@ -225,14 +225,24 @@ pub fn friendly_app_name_from_exe(exe_name: &str) -> String {
     }
 }
 
+/// An app as the list of ignored apps names it: "win.chrome.exe", "chrome.exe" and "Chrome" are
+/// the same app.
+fn app_key(raw: &str) -> String {
+    let s = raw.trim().to_lowercase();
+    let s = s.strip_prefix("win.").unwrap_or(&s);
+    s.strip_suffix(".exe").unwrap_or(s).to_string()
+}
+
+/// Whether the app is on the user's list of ignored apps. The whole name must match: "note" on
+/// the list does not take Notepad with it. Password managers are matched loosely on purpose.
 pub fn is_excluded_app(bundle_id: &str, app_name: &str, excluded_ids: &[String]) -> bool {
     let lower_b = bundle_id.to_ascii_lowercase();
     let lower_a = app_name.to_ascii_lowercase();
+    let (exe, name) = (app_key(bundle_id), app_key(app_name));
     excluded_ids.iter().any(|ex| {
         let e = ex.to_ascii_lowercase();
-        lower_b == e
-            || lower_b.contains(&e)
-            || lower_a.contains(&e)
+        let key = app_key(ex);
+        (!key.is_empty() && (key == exe || key == name))
             || (e.contains("1password") && (lower_b.contains("1password") || lower_a.contains("1password")))
             || (e.contains("bitwarden") && (lower_b.contains("bitwarden") || lower_a.contains("bitwarden")))
             || (e.contains("lastpass") && (lower_b.contains("lastpass") || lower_a.contains("lastpass")))
@@ -310,6 +320,10 @@ fn read_uia_focus_info(
         .ok()
         .is_some_and(|p| p > 0 && p as u32 == expected_pid);
     if !ok_pid || !uia_element_belongs_to_hwnd(&uia, &elem, expected_hwnd) {
+        return (None, None, None);
+    }
+    // A password field is never read, whatever app it is in.
+    if unsafe { elem.CurrentIsPassword() }.is_ok_and(|p| p.as_bool()) {
         return (None, None, None);
     }
 
@@ -561,6 +575,15 @@ mod tests {
         assert!(is_excluded_app("win.1password.exe", "1Password", &excluded));
         assert!(is_excluded_app("win.bitwarden.exe", "Bitwarden", &excluded));
         assert!(!is_excluded_app("win.notepad.exe", "Notepad", &excluded));
+    }
+
+    #[test]
+    fn an_ignored_app_is_matched_by_its_whole_name() {
+        let excluded = vec!["win.chrome.exe".to_string(), "note".to_string(), "Slack".to_string()];
+        assert!(is_excluded_app("win.chrome.exe", "Google Chrome", &excluded));
+        assert!(is_excluded_app("win.slack.exe", "Slack", &excluded));
+        assert!(!is_excluded_app("win.notepad.exe", "Notepad", &excluded), "a piece of a name is not the app");
+        assert!(is_excluded_app("win.chrome.exe", "Google Chrome", &["chrome.exe".to_string()]));
     }
 
     #[test]

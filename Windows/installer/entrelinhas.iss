@@ -174,12 +174,28 @@ end;
 function InitializeUninstall(): Boolean;
 var
   ResultCode: Integer;
+  Waited: Integer;
 begin
   Result := True;
   if CheckForMutexes('Local\EntrelinhasSingleInstance') then
   begin
-    Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM entrelinhas.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    { Asked to quit first, so a meeting being recorded is closed and kept; killed only if it
+      doesn't go within 20 seconds. }
+    Exec(ExpandConstant('{app}\{#AppExeName}'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    Waited := 0;
+    while CheckForMutexes('Local\EntrelinhasSingleInstance') and (Waited < 20000) do
+    begin
+      Sleep(250);
+      Waited := Waited + 250;
+    end;
+    if CheckForMutexes('Local\EntrelinhasSingleInstance') then
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM entrelinhas.exe /F', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   end;
+  { What is left from this folder holds its files: the MCP helpers AI apps start
+    ("entrelinhas.exe --mcp") and a local AI server. They keep nothing, so they are ended. }
+  Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -Command "Get-Process entrelinhas,llama-server -ErrorAction SilentlyContinue | Where-Object { $_.Path -like ''' + ExpandConstant('{app}') + '\*'' } | Stop-Process -Force"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

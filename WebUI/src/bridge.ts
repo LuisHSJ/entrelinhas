@@ -1448,6 +1448,8 @@ interface Methods {
   "meetings.toggleActionItem": { params: { id: string; actionItemId?: string; text: string; owner?: string | null; due?: string | null; done?: boolean; seconds?: number | null }; result: MeetingDetail };
   "meetings.renameSpeaker": { params: { id: string; speakerKey: string; label: string; confirmVoice?: boolean; rememberVoice?: boolean }; result: MeetingDetail };
   "meetings.regenerateNotes": { params: { id: string; templateId?: string | null }; result: MeetingDetail };
+  /** Puts back the ata a "Refazer" replaced ("Desfazer"). */
+  "meetings.restoreNotes": { params: { id: string; summary: string | null; enhancedNotes: string | null; enhancedNotesEngine: string | null; actionItems: MeetingDetail["actionItems"]; templateId: string | null }; result: MeetingDetail };
   "meetings.importAudio": { params: undefined; result: { ok: boolean; meetingId?: string } };
   "templates.list": { params: undefined; result: MeetingTemplateDTO[] };
   "templates.save": { params: { id?: string; name: string; summary?: string; iconName?: string; sections: MeetingTemplateSectionDTO[] }; result: MeetingTemplateDTO[] };
@@ -1505,6 +1507,8 @@ export type PushEvent =
   | { name: "recording.changed"; payload: { isRecording: boolean; startedAt: string | null; source?: AudioSource | null; micName?: string | null } }
   | { name: "mic.level"; payload: { level: number; active?: boolean; source?: AudioSource | null; micName?: string | null } }
   | { name: "meeting.changed"; payload: null }
+  /** The live meeting's notes were saved (from any window). */
+  | { name: "meeting.notes"; payload: { session: string | null; text: string } }
   | { name: "companion.mode"; payload: { mode: CompanionMode } }
   | { name: "meeting.level"; payload: { me: number; them: number } }
   | { name: "mcp.changed"; payload: MCPStatus | null }
@@ -1574,6 +1578,7 @@ export const BRIDGE_METHODS = [
   "meetings.toggleActionItem",
   "meetings.renameSpeaker",
   "meetings.regenerateNotes",
+  "meetings.restoreNotes",
   "meetings.importAudio",
   "templates.list",
   "templates.save",
@@ -1816,6 +1821,7 @@ export const PUSH_EVENTS = [
   "recording.changed",
   "mic.level",
   "meeting.changed",
+  "meeting.notes",
   "companion.mode",
   "meeting.level",
   "mcp.changed",

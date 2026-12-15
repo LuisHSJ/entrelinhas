@@ -234,8 +234,10 @@ pub fn stays_on_this_computer(endpoint: &str, model: &str) -> bool {
 
 /// The built-in AI only writes meeting notes and answers questions: loading GBs of model for a
 /// dictation would keep it waiting.
+/// The built-in AI starts a large model: fine for meetings, questions and a rewrite the user asked
+/// for out loud, not for tidying every dictation (which must stay instant).
 fn builtin_allowed_for(task: AITaskKind) -> bool {
-    matches!(task, AITaskKind::MeetingEnhancement | AITaskKind::MeetingAsk)
+    !matches!(task, AITaskKind::DictationCleanup)
 }
 
 /// How long a local model may take: notes of a long meeting on a slow PC take minutes.
@@ -504,10 +506,8 @@ impl AIEngineService {
             is_available: true,
         };
 
-        let cli_allowed_for_task = !matches!(
-            task,
-            AITaskKind::DictationCleanup | AITaskKind::SelectionTransform
-        );
+        // A rewrite of the selection is asked for out loud and waited for; tidying every dictation isn't.
+        let cli_allowed_for_task = !matches!(task, AITaskKind::DictationCleanup);
 
         match cfg.mode {
             AIProcessingMode::Offline | AIProcessingMode::Apple => offline_res(),
@@ -1245,7 +1245,9 @@ more"),
         let r = meet(&cfg, &caps);
         assert!(!r.is_available);
         assert_eq!(r.detail, "Baixe o Gemma 4 12B em Configurações › IA.");
-        assert_eq!(AIEngineService::resolve(&cfg, &caps, AITaskKind::SelectionTransform).engine_id, "offline");
+        // A rewrite asked for out loud may use the built-in AI; every dictation's cleanup may not.
+        assert_eq!(AIEngineService::resolve(&cfg, &caps, AITaskKind::SelectionTransform).engine_id, "local_ai");
+        assert_eq!(AIEngineService::resolve(&cfg, &caps, AITaskKind::DictationCleanup).engine_id, "offline");
     }
 
     #[tokio::test]
@@ -1421,7 +1423,7 @@ more"),
         );
         assert_eq!(
             AIEngineService::resolve(&cfg, &caps, AITaskKind::SelectionTransform).engine_id,
-            "offline"
+            "cli"
         );
     }
 }

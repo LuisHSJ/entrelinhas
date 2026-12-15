@@ -135,7 +135,8 @@ export function DictationSettings({
               onClick={() => onNavigate("speech-models")}
             />
           </div>
-          <WritingStyleRow s={s} onUpdate={update} />
+          {/* Not built on Windows yet: every dictation is cleaned the same way. */}
+          {!isWindowsPlatform() && <WritingStyleRow s={s} onUpdate={update} />}
           <div id="sec-vocabulary">
             <SettingsNavRow
               icon={<Icons.words />}
@@ -224,8 +225,7 @@ export function DictationSettings({
               <SettingsSelect label="Modo de entrega" disabled={!s} value={s?.pasteDeliveryMode ?? "auto"} onChange={(v) => void update({ pasteDeliveryMode: v })}>
                 <option value="auto">Automático</option>
                 <option value="clipboard">Colar da área de transferência ({modShortcut("V")})</option>
-                <option value="direct_typing">Digitação direta</option>
-                <option value="accessibility">{byPlatform("API de Acessibilidade", "Acessibilidade do Windows")}</option>
+                <option value="direct_typing">Digitação direta (tecla a tecla, sem a área de transferência)</option>
               </SettingsSelect>
             </SettingsRow>
             <ToggleRow s={s} k="copyToClipboardEnabled" update={update} title="Copiar para a área de transferência" description="Mantém o texto ditado na área de transferência depois de colar." />
@@ -233,7 +233,7 @@ export function DictationSettings({
 
           <SettingsSection id="sec-audio" title="Áudio" description="Como o Entrelinhas lida com outros sons enquanto você dita.">
             <ToggleRow s={s} k="duckSystemAudioWhileRecording" update={update} title="Abaixar o som do sistema" description="Diminui os outros sons do sistema enquanto o microfone está ativo." />
-            <ToggleRow s={s} k="lowLatencyMode" update={update} title="Captura de baixa latência" description="Mantém o áudio sempre pronto para responder na hora à tecla de ativação." />
+            {!isWindowsPlatform() && <ToggleRow s={s} k="lowLatencyMode" update={update} title="Captura de baixa latência" description="Mantém o áudio sempre pronto para responder na hora à tecla de ativação." />}
             {!isWindowsPlatform() && <ToggleRow s={s} k="hotMicEnabled" update={update} title="Ativação por palavra-chave" description="Fica ouvindo uma frase de ativação, sem as mãos." />}
             {!isWindowsPlatform() && s?.hotMicEnabled && (
               <SettingsRow title="Frase de ativação" description="Frase falada que começa o ditado.">

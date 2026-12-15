@@ -93,6 +93,17 @@ pub fn meeting_title_from_ai(said: &str) -> Option<String> {
     (1..=10).contains(&words).then(|| t.chars().take(80).collect())
 }
 
+/// What became of a command said over a selection (`rewrite_selection_with_ai`).
+enum SelectionRewrite {
+    Done(String),
+    NotACommand,
+    Failed(String),
+}
+
+/// The longest a dictation or a memo records before it stops by itself (and says so).
+const DICTATION_MAX_SECS: f64 = 600.0;
+const MEMO_MAX_SECS: f64 = 1800.0;
+
 /// Start of a meeting's notes engine when its AI failed and the built-in notes stand in; the
 /// reason follows. The meeting screen shows it as a warning above the ata.
 pub const AI_NOTES_FAILED: &str = "Mecanismo local embutido — a IA não escreveu esta ata: ";
@@ -1528,16 +1539,31 @@ impl AppState {
             let st = Arc::clone(&state);
             let spawned = std::thread::Builder::new().name("startup-housekeeping".into()).spawn(move || {
                 let started = Instant::now();
-                let retention_days = st.settings.snapshot().history_retention_days;
-                if retention_days > 0 {
-                    match st.store.prune_by_retention(retention_days as i64) {
-                        Ok(report) => crate::recordings::erase_pruned(&st.store, &st.archive, &st.paths.audio_dir, &report),
-                        Err(err) => tracing::warn!(error = %err, "could not clear the expired history"),
-                    }
+                if let Some(problem) = st.settings.load_problem() {
+                    send_windows_toast("Configurações restauradas", problem, None);
                 }
+                let mut pruned_for = st.settings.snapshot().history_retention_days;
+                st.prune_expired_history(pruned_for);
                 let _ = st.memory.reconcile_if_ready(&st.store);
                 st.startup_housekeeping_done.store(true, Ordering::SeqCst);
                 tracing::info!(ms = started.elapsed().as_millis() as u64, "startup housekeeping done");
+                // The app lives in the tray for weeks: what expires goes once a day, and a
+                // shorter limit chosen in Privacidade applies within minutes, not at the next launch.
+                let st = Arc::downgrade(&st);
+                let mut last_run = Instant::now();
+                loop {
+                    std::thread::sleep(Duration::from_secs(600));
+                    let Some(st) = st.upgrade() else { return };
+                    let days = st.settings.snapshot().history_retention_days;
+                    if days != pruned_for || last_run.elapsed() >= Duration::from_secs(24 * 3600) {
+                        if st.prune_expired_history(days) {
+                            let _ = st.memory.reconcile_if_ready(&st.store);
+                            st.push("feed.changed", Value::Null);
+                        }
+                        pruned_for = days;
+                        last_run = Instant::now();
+                    }
+                }
             });
             if spawned.is_err() {
                 state.startup_housekeeping_done.store(true, Ordering::SeqCst);
@@ -2256,13 +2282,18 @@ impl AppState {
     }
 
     pub fn show_paste_hint(self: &Arc<Self>, text: String) {
+        self.show_hint(text, "clipboard");
+    }
+
+    /// A short notice in the pill; `kind` "clipboard" adds the Ctrl+V keys, "notice" doesn't.
+    pub fn show_hint(self: &Arc<Self>, text: String, kind: &str) {
         let s = self.settings.snapshot();
         let vis = IndicatorVisualState {
             kind: "pasteHint".to_string(),
             style: s.dictation_indicator_style,
             state: "active".to_string(),
             text: Some(text),
-            paste_hint_kind: Some("clipboard".to_string()),
+            paste_hint_kind: Some(kind.to_string()),
             ..Default::default()
         };
         let epoch = self.emit_indicator(vis, true);
@@ -4310,7 +4341,7 @@ impl AppState {
                 device_uid,
                 save_wav_path,
                 level_push_hz: 15,
-                max_duration_secs: Some(300.0),
+                max_duration_secs: Some(if mode_str == "memo" { MEMO_MAX_SECS } else { DICTATION_MAX_SECS }),
             },
             Some(on_level),
             None,
@@ -4404,6 +4435,7 @@ impl AppState {
                 h.sync_recording_active(true);
             }
         }
+        Arc::clone(&self).watch_dictation_capture(new_session_id.clone(), mode_str == "memo");
         if !s.onboarding_completed {
             self.push_onboarding_changed();
         }
@@ -4419,6 +4451,116 @@ impl AppState {
             );
         }
         Ok(payload)
+    }
+
+    /// A command said over a selection ("deixa mais curto", "traduz para o inglês") that the
+    /// fast path doesn't know, carried out by the AI on the selected text.
+    fn rewrite_selection_with_ai(&self, command: &str, selected: &str, ai_cfg: &AIEngineConfig) -> SelectionRewrite {
+        const NOT_A_COMMAND: &str = "NAO_E_COMANDO";
+        if ai_cfg.mode == AIProcessingMode::Offline {
+            return SelectionRewrite::Failed(
+                "Para reescrever com um pedido assim, é preciso uma IA (Configurações › IA). Sem IA, dá para pedir: maiúsculas, minúsculas, lista com marcadores, lista numerada, ordem alfabética, um parágrafo só, tirar os emojis.".to_string(),
+            );
+        }
+        let system = format!(
+            "Você edita um trecho de texto seguindo um pedido falado. Aplique só o que o pedido diz, \
+             mantenha o idioma do texto (a não ser que o pedido seja traduzir) e devolva apenas o texto \
+             final, sem aspas, sem comentários, sem explicar. Se a fala não for um pedido para mudar o \
+             texto (por exemplo, uma frase para ficar no lugar dele), responda só {NOT_A_COMMAND}."
+        );
+        let user = format!("Pedido: {command}\n\nTexto selecionado:\n{selected}");
+        let max_tokens = (selected.chars().count() / 2 + 400).min(4000) as u32;
+        let rt = self.tokio_rt.clone();
+        let answer = tokio::task::block_in_place(|| {
+            rt.block_on(async {
+                // The built-in AI may have to start its model first.
+                tokio::time::timeout(
+                    Duration::from_secs(90),
+                    AIEngineService::complete_explained(&system, &user, AITaskKind::SelectionTransform, ai_cfg, max_tokens),
+                )
+                .await
+            })
+        });
+        match answer {
+            Ok(Ok((text, _))) => {
+                let text = text.trim().trim_matches('"').trim();
+                if text.is_empty() {
+                    SelectionRewrite::Failed("A IA respondeu vazio. Tente de novo.".to_string())
+                } else if text.contains(NOT_A_COMMAND) {
+                    SelectionRewrite::NotACommand
+                } else {
+                    SelectionRewrite::Done(text.to_string())
+                }
+            }
+            Ok(Err(None)) => SelectionRewrite::Failed(
+                "Nenhuma IA está pronta para isso. Confira Configurações › IA.".to_string(),
+            ),
+            Ok(Err(Some(why))) => SelectionRewrite::Failed(format!("A IA não respondeu ({why}). Tente de novo.")),
+            Err(_) => SelectionRewrite::Failed("A IA demorou demais para responder. Tente de novo.".to_string()),
+        }
+    }
+
+    /// Deletes what is older than the history limit (`days`; 0 keeps everything), with its
+    /// recordings and Markdown copies. True when something was deleted.
+    fn prune_expired_history(&self, days: i32) -> bool {
+        if days <= 0 {
+            return false;
+        }
+        match self.store.prune_by_retention(i64::from(days)) {
+            Ok(report) => {
+                let deleted = report.dictations_deleted + report.memos_deleted + report.meetings_deleted;
+                crate::recordings::erase_pruned(&self.store, &self.archive, &self.paths.audio_dir, &report);
+                if deleted > 0 {
+                    self.store.flush_deleted();
+                    tracing::info!(deleted, days, "expired history cleared");
+                }
+                deleted > 0
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "could not clear the expired history");
+                false
+            }
+        }
+    }
+
+    /// The microphone can stop on its own (the length limit, a device unplugged): the screen
+    /// would go on saying "gravando" while nothing more is heard. This notices it, finishes the
+    /// dictation with what was heard so far (pasted as usual) and says why it stopped.
+    fn watch_dictation_capture(self: Arc<Self>, session_id: String, memo: bool) {
+        let spawned = std::thread::Builder::new().name("dictation-watch".into()).spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let stopped_alone = {
+                let Ok(guard) = self.dictation.lock() else { return };
+                if guard.session_id.as_deref() != Some(session_id.as_str()) || !guard.is_recording {
+                    return;
+                }
+                match guard.session.as_ref() {
+                    Some(sess) if !sess.is_running() => Some(sess.last_error()),
+                    Some(_) => None,
+                    None => return,
+                }
+            };
+            let Some(error) = stopped_alone else { continue };
+            let what = if memo { "O memo" } else { "O ditado" };
+            let body = match &error {
+                Some(err) => {
+                    warn!(error = %err, "dictation: the microphone stopped during the recording");
+                    format!("{what} parou porque o microfone deixou de responder ({err}). O que foi dito até ali foi salvo.")
+                }
+                None => {
+                    let mins = (if memo { MEMO_MAX_SECS } else { DICTATION_MAX_SECS } / 60.0).round();
+                    format!("{what} chegou ao limite de {mins} minutos e parou. O que foi dito até ali foi salvo; para continuar, comece outro.")
+                }
+            };
+            if let Err(err) = Arc::clone(&self).stop_dictation() {
+                warn!(error = %err, "dictation: could not finish after the microphone stopped");
+            }
+            send_windows_toast("Gravação encerrada", &body, None);
+            return;
+        });
+        if let Err(err) = spawned {
+            warn!(error = %err, "dictation: could not watch the microphone");
+        }
     }
 
     /// Stops dictation / memo recording, runs local ONNX STT + ITN + post-processing + paste,
@@ -4527,6 +4669,8 @@ impl AppState {
         struct DictationStopTelemetry {
             final_text: String,
             show_clipboard_hint: bool,
+            // A command said over a selection that nothing carried out: nothing was pasted.
+            kept_selection: bool,
             duration_secs: f64,
             transcription_ms: u64,
             post_process_ms: u64,
@@ -4608,6 +4752,9 @@ impl AppState {
             let mut used_cleanup = false;
             let mut cleanup_engine: Option<String> = None;
             let mut cleanup_ms: u64 = 0;
+            // Said as a command over a selection that nothing could carry out: the selected
+            // text stays as it was (pasting the command over it would erase it), and this says why.
+            let mut not_pasted: Option<String> = None;
 
             if !final_text.is_empty() {
                 let ai_cfg = self.ai_config();
@@ -4618,15 +4765,39 @@ impl AppState {
                         .filter(|t| !t.trim().is_empty())
                     {
                         transform_attempted = true;
+                        let command = SelectionTransformSupport::command_safe_transcript(&stt_out.text, &final_text);
                         if let Some(fp) =
-                            SelectionTransformSupport::apply_local_fast_path(&final_text, selected)
+                            SelectionTransformSupport::apply_local_fast_path(&command, selected)
+                                .or_else(|| SelectionTransformSupport::apply_local_fast_path(&final_text, selected))
                         {
                             final_text = fp.text;
                             used_transform = true;
+                        } else if mode == "dictation"
+                            && crate::text_processing::selection_transform::looks_like_spoken_command(&command)
+                        {
+                            match self.rewrite_selection_with_ai(&command, selected, &ai_cfg) {
+                                SelectionRewrite::Done(text) => {
+                                    final_text = text;
+                                    used_transform = true;
+                                }
+                                // Words to put in its place after all: pasted as said.
+                                SelectionRewrite::NotACommand => {}
+                                SelectionRewrite::Failed(why) => {
+                                    if ai_cfg.mode != AIProcessingMode::Offline
+                                        || crate::text_processing::selection_transform::surely_spoken_command(&command)
+                                    {
+                                        not_pasted = Some(why);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                if ai_cfg.dictation_cleanup_enabled && ai_cfg.mode != AIProcessingMode::Offline {
+                if ai_cfg.dictation_cleanup_enabled
+                    && ai_cfg.mode != AIProcessingMode::Offline
+                    && !used_transform
+                    && not_pasted.is_none()
+                {
                     cleanup_attempted = true;
                     let terms: Vec<String> = self
                         .store
@@ -4715,24 +4886,25 @@ impl AppState {
                         mode: mode.clone(),
                         external_id: None,
                     };
-                    self.store.insert_dictation(&rec)?;
-                    let _ = self.archive.write_dictation(&rec);
-                    self.memory.index_dictation(&rec);
-
                     let paste_mode = PasteDeliveryMode::from_wire(&s.paste_delivery_mode);
                     let paste_started = Instant::now();
                     // A space before it when it follows our own last paste in the same field
                     // (the saved dictation stays without it).
                     crate::win32::spacing::return_to_dictation_target();
                     let to_paste = crate::win32::spacing::spaced_for_paste(&final_text);
-                    let outcome = deliver_text(
-                        &to_paste,
-                        true,
-                        s.copy_to_clipboard_enabled,
-                        s.auto_send_enabled,
-                        paste_mode,
-                    )
-                    .ok();
+                    let outcome = if let Some(why) = not_pasted.as_deref() {
+                        send_windows_toast("O texto selecionado ficou como estava", why, None);
+                        None
+                    } else {
+                        deliver_text(
+                            &to_paste,
+                            true,
+                            s.copy_to_clipboard_enabled,
+                            s.auto_send_enabled,
+                            paste_mode,
+                        )
+                        .ok()
+                    };
                     if outcome.as_ref().is_some_and(|o| o.pasted) {
                         crate::win32::spacing::remember_paste(&to_paste);
                     }
@@ -4744,6 +4916,28 @@ impl AppState {
                     show_clipboard_hint = outcome
                         .as_ref()
                         .is_some_and(|o| !o.pasted && o.copied_to_clipboard);
+
+                    // Saved once it is pasted: a database that fails (locked, disk full) must
+                    // not take the words with it. Not pasted either: they stay on the clipboard.
+                    let _ = self.archive.write_dictation(&rec);
+                    match self.store.insert_dictation(&rec) {
+                        Ok(()) => self.memory.index_dictation(&rec),
+                        Err(err) => {
+                            warn!(error = %err, "dictation: delivered but not saved to the history");
+                            let on_clipboard = copied_to_clipboard
+                                || (!did_paste && not_pasted.is_none() && crate::win32::paste::copy_to_clipboard(&final_text).is_ok());
+                            let where_it_is = match (did_paste, on_clipboard) {
+                                (true, _) => "O texto foi colado",
+                                (false, true) => "O texto está na área de transferência",
+                                (false, false) => "O texto não pôde ser colado nem copiado",
+                            };
+                            send_windows_toast(
+                                "O ditado não entrou no histórico",
+                                &format!("{where_it_is}, mas não foi salvo no Entrelinhas ({err})."),
+                                None,
+                            );
+                        }
+                    }
 
                     // Schedule post-paste learning only if paste succeeded and target stays focused.
                     if did_paste && s.auto_learn_vocabulary_enabled && !s.hipaa_mode {
@@ -4825,6 +5019,7 @@ impl AppState {
             }
 
             Ok(DictationStopTelemetry {
+                kept_selection: not_pasted.is_some(),
                 final_text,
                 show_clipboard_hint,
                 duration_secs,
@@ -4961,7 +5156,10 @@ impl AppState {
         // practice card, so a "Copied. Press Ctrl+V" toast would only confuse.
         let onboarding_self_target = onboarding_open && self_targeted;
         let has_text = !final_text.trim().is_empty();
-        if show_clipboard_hint && !onboarding_self_target {
+        if telemetry.kept_selection {
+            // Not "Colado": the selection was left as it was, and the notice says why.
+            self.show_hint("Nada colado. A seleção ficou como estava.".to_string(), "notice");
+        } else if show_clipboard_hint && !onboarding_self_target {
             self.show_paste_hint("Copiado. Aperte Ctrl+V para colar.".to_string());
         } else if has_text {
             let label = if mode == "memo" {
@@ -5689,6 +5887,9 @@ impl AppState {
                                 user_notes: String::new(),
                                 room_mode,
                                 recovery_attempts: 0,
+                                bookmarks: Vec::new(),
+                                event_id: m.event_id.clone(),
+                                detect_url: m.detect_url.clone(),
                             },
                         );
                     }
@@ -6150,7 +6351,22 @@ impl AppState {
         let (mixed, tracks, duration_secs, wav_path_opt) = if let Some(pre_mixed) = job.retry_mixed.take() {
             let wav = job.retry_wav.take();
             let tracks = if room_mode { None } else { wav.as_deref().and_then(read_stereo_tracks) };
-            (pre_mixed, tracks, job.fallback_secs, wav)
+            // A capture that could not be closed left nothing in memory: the recording written
+            // to disk as the meeting went has it.
+            let (pre_mixed, secs) = match (pre_mixed.is_empty(), wav.as_deref()) {
+                (true, Some(path)) => match crate::importers::decode_wav(path) {
+                    Ok(d) => {
+                        let secs = d.duration_seconds.max(job.fallback_secs);
+                        (crate::importers::resample_mono(&d.samples_mono, d.sample_rate, 16_000), secs)
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "meeting retry: could not read the recording back");
+                        (pre_mixed, job.fallback_secs)
+                    }
+                },
+                _ => (pre_mixed, job.fallback_secs),
+            };
+            (pre_mixed, tracks, secs, wav)
         } else if let Some(lb) = job.loopback.take() {
             match lb.stop() {
                 Ok(cap) => (
@@ -6166,6 +6382,9 @@ impl AppState {
                     let err_msg = format!(
                         "Não foi possível finalizar a captura de áudio ({err}). Tente de novo para salvar suas anotações e marcadores, ou descarte."
                     );
+                    // The recording went to disk as the meeting went: a retry reads it from there.
+                    let saved_wav = crate::meetings::scratch::wav_path(&self.paths.audio_dir, &id);
+                    let saved_wav = crate::meetings::scratch::wav_has_audio(&saved_wav).then_some(saved_wav);
                     if let Ok(mut m) = self.meeting.lock() {
                         m.phase = Some(MeetingPhase::Error);
                         m.error_message = Some(err_msg);
@@ -6183,7 +6402,7 @@ impl AppState {
                             event_id: job.event_id,
                             detect_url: job.detect_url,
                             mixed_16k: Vec::new(),
-                            wav_path: None,
+                            wav_path: saved_wav,
                             interpreted: job.interpreted.clone(),
                         });
                     }
@@ -6466,7 +6685,7 @@ impl AppState {
             })
             .collect();
 
-        let rec = MeetingRecord {
+        let mut rec = MeetingRecord {
             id: id.clone(),
             title: synth.suggested_title.clone().unwrap_or_else(|| job.title.clone()),
             started_at: job.started_at.clone(),
@@ -6508,6 +6727,11 @@ impl AppState {
             tags: Vec::new(),
             enhanced_notes_engine: synth.engine_name.clone(),
         };
+        // The meeting was open while this ran (title, notes, folder, pin, tags, tasks may have
+        // changed): what the user did meanwhile stays.
+        if let Ok(Some(current)) = self.store.get_meeting(&id) {
+            crate::meetings::keep::keep_user_fields(&mut rec, &current, &job.title);
+        }
 
         if let Err(err) = self.store.insert_meeting(&rec) {
             if let Ok(mut set) = self.enhancing_meeting_ids.lock() {
@@ -6802,6 +7026,7 @@ impl AppState {
             if let Some(id) = m.session_id.as_deref() {
                 if let Some(mut note) = crate::meetings::scratch::read(&self.paths.audio_dir, id) {
                     note.user_notes = m.notes.clone();
+                    note.bookmarks = m.bookmarks.clone();
                     note.title = m.title.clone().unwrap_or(note.title);
                     crate::meetings::scratch::write(&self.paths.audio_dir, &note);
                 }
@@ -6813,15 +7038,16 @@ impl AppState {
         }
     }
 
-    /// Keeps the recovery note's copy of what the user typed during the meeting.
+    /// Keeps the recovery note's copy of what the user typed and marked during the meeting.
     pub fn save_meeting_notes_for_recovery(&self) {
         let Ok(m) = self.meeting.lock() else { return };
         let Some(id) = m.session_id.clone() else { return };
-        let (notes, dir) = (m.notes.clone(), self.paths.audio_dir.clone());
+        let (notes, bookmarks, dir) = (m.notes.clone(), m.bookmarks.clone(), self.paths.audio_dir.clone());
         drop(m);
         if let Some(mut note) = crate::meetings::scratch::read(&dir, &id) {
-            if note.user_notes != notes {
+            if note.user_notes != notes || note.bookmarks != bookmarks {
                 note.user_notes = notes;
+                note.bookmarks = bookmarks;
                 crate::meetings::scratch::write(&dir, &note);
             }
         }
@@ -6999,9 +7225,9 @@ impl AppState {
             ended_at: ended.to_rfc3339(),
             fallback_secs: duration,
             user_notes: note.user_notes.clone(),
-            bookmarks_vec: Vec::new(),
-            event_id: None,
-            detect_url: None,
+            bookmarks_vec: note.bookmarks.clone(),
+            event_id: note.event_id.clone(),
+            detect_url: note.detect_url.clone(),
             retry_mixed: Some(mixed),
             retry_wav: Some(path),
             loopback: None,
@@ -7381,6 +7607,8 @@ impl AppState {
         let max_tokens = if local && builtin.is_none() { 1800 } else if from_facts { 8000 } else { 4000 };
         let mut noted: Vec<String> = Vec::with_capacity(n);
         let mut engine_used = None;
+        let mut parts_failed = 0usize;
+        let mut last_failure = None;
         for (i, part) in parts.iter().enumerate() {
             let user = ask(part, (n > 1).then_some((i + 1, n)), source_label);
             let mut got = None;
@@ -7422,6 +7650,16 @@ impl AppState {
                 continue 'budget;
             }
             let Some((md, engine)) = got else {
+                // A long meeting keeps the parts the AI did write: this stretch is said to be
+                // missing in the ata, and the others go on. Stopped by the user, with no AI set
+                // up, or with a single part, the simple notes stand as before.
+                if let Some(reason) = why.as_deref().filter(|r| n > 1 && *r != NOTES_STOPPED) {
+                    tracing::warn!(part = i + 1, parts = n, reason, "meeting notes: one part failed; going on with the others");
+                    noted.push(crate::meetings::long_notes::part_not_noted(part.start, part.end, reason));
+                    parts_failed += 1;
+                    last_failure = Some(reason.to_string());
+                    continue;
+                }
                 tracing::warn!(part = i + 1, parts = n, reason = why.as_deref().unwrap_or("none"), "meeting notes: the AI gave nothing; keeping the local notes");
                 // Said on the ata (see `AI_NOTES_FAILED`), so a silent fallback can't pass for
                 // the AI's work.
@@ -7432,6 +7670,12 @@ impl AppState {
             };
             noted.push(crate::meetings::long_notes::fix_moments(md.trim()));
             engine_used = Some(engine);
+        }
+        if parts_failed == n {
+            if let Some(reason) = last_failure {
+                synth.engine_name = Some(format!("{AI_NOTES_FAILED}{reason}"));
+            }
+            return synth;
         }
         break (parts, noted, engine_used);
         };

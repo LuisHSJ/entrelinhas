@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { isWindowsPlatform } from "../platform";
+import { byPlatform, isWindowsPlatform } from "../platform";
 import { Switch } from "@base-ui/react/switch";
 import { call, type FullSettings, type PersonalizationStatus, type SmartLinkDTO } from "../bridge";
 import { Icons } from "../components/Icons";
@@ -157,7 +157,14 @@ export function WritingAdvanced({ s, onUpdate }: { s: FullSettings | null; onUpd
           {!isWindowsPlatform() && renderToggle("vocabularyBoostEnabled", "Reforço do vocabulário", "Favorece no reconhecimento as palavras do seu dicionário e os nomes aprendidos.")}
         </SettingsSection>
 
-        <SettingsSection id="sec-writing-style-per-app" title="Estilo de escrita por app" description="Defina um estilo diferente para mensagens, e-mail e todo o resto. Estilos diferentes aparecem como Personalizado acima.">
+        <SettingsSection
+          id="sec-writing-style-per-app"
+          title={byPlatform("Estilo de escrita por app", "Reescrever com a voz")}
+          description={byPlatform(
+            "Defina um estilo diferente para mensagens, e-mail e todo o resto. Estilos diferentes aparecem como Personalizado acima.",
+            "Comandos falados sobre um texto já escrito.",
+          )}
+        >
           {!isWindowsPlatform() && renderSegmented("polishLevelChat", "Mensagens", "Slack, WhatsApp e outros apps de conversa.", POLISH_OPTIONS)}
           {!isWindowsPlatform() && renderSegmented("polishLevelEmail", "E-mail", "Janelas de escrever e-mail detectadas.", POLISH_OPTIONS)}
           {!isWindowsPlatform() && renderSegmented("polishLevelOther", "Todo o resto", "Documentos, anotações e outros lugares onde você escreve.", POLISH_OPTIONS)}
@@ -165,7 +172,7 @@ export function WritingAdvanced({ s, onUpdate }: { s: FullSettings | null; onUpd
           {renderToggle("selectionTransformEnabled", "Reescrever o texto selecionado", "Selecione um texto, aperte o atalho e fale um comando como “deixe isto mais curto”.")}
         </SettingsSection>
 
-        <SettingsSection title="Despedida do e-mail" description="Uma despedida acrescentada aos e-mails ditados." id="sec-email-footer">
+        {!isWindowsPlatform() && <SettingsSection title="Despedida do e-mail" description="Uma despedida acrescentada aos e-mails ditados." id="sec-email-footer">
           <div className="set">
             <div>
               <b>Nome na despedida</b>
@@ -182,7 +189,7 @@ export function WritingAdvanced({ s, onUpdate }: { s: FullSettings | null; onUpd
             />
           </div>
           {!isWindowsPlatform() && renderToggle("emailSignatureEnabled", "Adicionar rodapé do Entrelinhas", "Acrescentado nas janelas de escrever e-mail detectadas.")}
-        </SettingsSection>
+        </SettingsSection>}
 
         <SettingsSection title="Links inteligentes" description={<>Diga uma frase-gatilho para ela virar um link em Markdown ou um endereço simples durante o ditado.</>} id="smart-links">
 

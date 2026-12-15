@@ -199,6 +199,17 @@ static COPIED_M: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bM:(\d{1,3}:\d
 
 /// "[M:16:00]" as "[16:00]": the small models sometimes copy the M of the "[M:SS]" they are
 /// shown, for a whole stretch at a time, and such a moment is no citation to the rest of the app.
+/// What stands for a part of a long meeting the AI could not write: its own heading, placed by
+/// time among the others, so the reader knows that stretch has no notes and why.
+pub fn part_not_noted(start: f64, end: f64, reason: &str) -> String {
+    let reason = reason.trim().trim_end_matches('.');
+    format!(
+        "## Trecho não anotado ({} a {})\n\n- A IA não escreveu a ata deste trecho ({reason}). A transcrição dele está completa; dá para tentar de novo com Refazer.",
+        crate::meetings::format_citation(start),
+        crate::meetings::format_citation(end),
+    )
+}
+
 pub fn fix_moments(text: &str) -> String {
     COPIED_M.replace_all(text, "$1").into_owned()
 }
@@ -279,6 +290,19 @@ mod tests {
 
     fn line(at: f64, text: &str) -> MeetingTranscriptLine {
         MeetingTranscriptLine { speaker_label: "Você".into(), text: text.into(), offset_seconds: at }
+    }
+
+    #[test]
+    fn a_part_not_noted_keeps_its_place_in_the_join() {
+        let parts = vec![
+            "Abertura.\n\n## Pauta\n- Orçamento [1:00]".to_string(),
+            part_not_noted(600.0, 1200.0, "o servidor não respondeu."),
+            "Fim.\n\n## Pauta\n- Encerramento [21:00]".to_string(),
+        ];
+        let joined = join(&parts, &[0.0, 600.0, 1200.0], &["Pauta".to_string()], None, "Resumo.");
+        assert!(joined.contains("## Trecho não anotado (10:00 a 20:00)"), "{joined}");
+        assert!(joined.contains("o servidor não respondeu)"), "{joined}");
+        assert!(joined.contains("Orçamento [1:00]") && joined.contains("Encerramento [21:00]"), "{joined}");
     }
 
     #[test]

@@ -2245,7 +2245,7 @@ export function App() {
       { id: "ai-apps", group: "Go to", label: "Apps de IA", icon: <Icons.mcpLogo />, keywords: "configurações mcp claude codex cursor conectar local ia", run: openAIApps },
       { id: "insights", group: "Go to", label: "Estatísticas", icon: <Icons.insights />, keywords: "estatísticas apps tempo de fala palavras", run: openInsights },
       { id: "vault", group: "Go to", label: "Acervo", icon: <Icons.vault />, keywords: "transcrições arquivo acervo", run: openVault },
-      { id: "writing", group: "Go to", label: "Ditado › Estilo de escrita", icon: <Icons.pen />, keywords: "polir links inteligentes personalização estilo escrita literal limpo", run: () => openSettings("writing") },
+      { id: "writing", group: "Go to", label: "Ditado › Escrita", icon: <Icons.pen />, keywords: "polir links inteligentes personalização estilo escrita limpeza pontuação", run: () => openSettings("writing") },
       { id: "privacy", group: "Go to", label: "Privacidade", icon: <Icons.shield />, keywords: "retenção apps excluídos local api áudio gravações 100% offline", run: () => openSettings("privacy") },
       { id: "privacy:reset-learned-memory", group: "Go to", label: "Redefinir memória aprendida", icon: <Icons.shield />, keywords: "personalização limpar redefinir memória hábitos formatação privacidade", run: () => openSettings("dictation", { anchor: "personalization" }) },
       { id: "vocabulary", group: "Go to", label: "Ditado › Vocabulário", icon: <Icons.words />, keywords: "configurações dicionário palavras vocabulário aprender automaticamente aprendidas termos suprimir restaurar", run: () => openSettings("vocabulary") },

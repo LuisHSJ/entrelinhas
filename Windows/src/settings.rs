@@ -685,6 +685,10 @@ impl PersistedSettings {
     }
 
     pub fn normalize(&mut self) {
+        // "Acessibilidade do Windows" was offered but never built (it pasted like Automático).
+        if !matches!(self.paste_delivery_mode.as_str(), "auto" | "clipboard" | "direct_typing") {
+            self.paste_delivery_mode = "auto".to_string();
+        }
         // The screen-edge pill was a second meeting indicator with other buttons; everyone gets the bar.
         self.meeting_indicator_style = MEETING_INDICATOR_STYLE.to_string();
         // Apple Notes is macOS-only; always force false on Windows.
@@ -762,6 +766,8 @@ impl PersistedSettings {
 pub struct SettingsManager {
     paths: AppPaths,
     state: Arc<RwLock<PersistedSettings>>,
+    /// What went wrong reading `settings.json` at launch, in words for the user (once).
+    load_problem: Option<String>,
 }
 
 impl SettingsManager {
@@ -769,26 +775,40 @@ impl SettingsManager {
     pub fn load(paths: AppPaths) -> Result<Self> {
         paths.ensure_dirs().context("não foi possível criar as pastas do Entrelinhas")?;
         let settings_path = paths.settings_file();
+        let backup_path = settings_path.with_extension("json.bak");
+        let read = |path: &Path| -> std::result::Result<PersistedSettings, String> {
+            let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
+            serde_json::from_str::<PersistedSettings>(&raw).map_err(|e| e.to_string())
+        };
+        let mut load_problem = None;
         let mut settings = if settings_path.exists() {
-            match fs::read_to_string(&settings_path) {
-                Ok(raw) => match serde_json::from_str::<PersistedSettings>(&raw) {
-                    Ok(parsed) => parsed,
-                    Err(err) => {
-                        tracing::warn!(
-                            path = %settings_path.display(),
-                            error = %err,
-                            "settings.json unreadable; falling back to defaults"
-                        );
-                        PersistedSettings::default()
-                    }
-                },
+            match read(&settings_path) {
+                Ok(parsed) => {
+                    // The last copy that read fine, for the day this one doesn't.
+                    let _ = fs::copy(&settings_path, &backup_path);
+                    parsed
+                }
                 Err(err) => {
-                    tracing::warn!(
-                        path = %settings_path.display(),
-                        error = %err,
-                        "failed reading settings.json; falling back to defaults"
-                    );
-                    PersistedSettings::default()
+                    tracing::warn!(path = %settings_path.display(), error = %err, "settings.json unreadable");
+                    // Kept aside (not written over), to look at or put back by hand.
+                    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+                    let _ = fs::rename(&settings_path, settings_path.with_extension(format!("json.ilegivel-{stamp}")));
+                    match read(&backup_path) {
+                        Ok(previous) => {
+                            load_problem = Some(
+                                "O arquivo de configurações estava ilegível. O Entrelinhas voltou à última cópia boa; confira as configurações.".to_string(),
+                            );
+                            previous
+                        }
+                        Err(_) => {
+                            // Nothing to tell what was chosen: nothing goes to the cloud until
+                            // the user says so again.
+                            load_problem = Some(
+                                "O arquivo de configurações estava ilegível e não havia cópia. As configurações voltaram ao padrão, com o modo 100% local ligado por segurança; desligue em Privacidade se quiser usar a nuvem.".to_string(),
+                            );
+                            PersistedSettings { local_only_mode: true, ..PersistedSettings::default() }
+                        }
+                    }
                 }
             }
         } else {
@@ -797,10 +817,22 @@ impl SettingsManager {
 
         settings.upgrade();
         settings.normalize();
+        if load_problem.is_some() {
+            // Written now, so a second reader (the captions, the MCP server) finds the same.
+            if let Ok(bytes) = serde_json::to_vec_pretty(&settings) {
+                let _ = atomic_write(&settings_path, &bytes);
+            }
+        }
         Ok(Self {
             paths,
             state: Arc::new(RwLock::new(settings)),
+            load_problem,
         })
+    }
+
+    /// What went wrong reading the settings at launch, if anything (see `load`).
+    pub fn load_problem(&self) -> Option<&str> {
+        self.load_problem.as_deref()
     }
 
     /// Returns the underlying `AppPaths`.
@@ -823,9 +855,17 @@ impl SettingsManager {
         guard.normalize();
         let serialized = serde_json::to_vec_pretty(&*guard)
             .context("serialize PersistedSettings")?;
-        atomic_write(&self.paths.settings_file(), &serialized)
-            .context("não foi possível gravar o settings.json")?;
+        self.write_settings_file(&serialized)?;
         Ok(result)
+    }
+
+    /// Writes `settings.json`, and the same bytes as the last good copy: a file that later
+    /// can't be read comes back as it was last saved, not as it was when the app opened.
+    fn write_settings_file(&self, serialized: &[u8]) -> Result<()> {
+        let path = self.paths.settings_file();
+        atomic_write(&path, serialized).context("não foi possível gravar o settings.json")?;
+        let _ = atomic_write(&path.with_extension("json.bak"), serialized);
+        Ok(())
     }
 
     /// Atomically persists the current in-memory settings to `settings.json`.
@@ -833,8 +873,7 @@ impl SettingsManager {
         let guard = self.state.read().expect("settings lock poisoned");
         let serialized = serde_json::to_vec_pretty(&*guard)
             .context("serialize PersistedSettings")?;
-        atomic_write(&self.paths.settings_file(), &serialized)
-            .context("não foi possível gravar o settings.json")?;
+        self.write_settings_file(&serialized)?;
         Ok(())
     }
 
@@ -1401,7 +1440,7 @@ pub fn apply_settings_patch_to(settings: &mut PersistedSettings, patch: &Value) 
         }
     }
     if let Some(raw) = str_field(obj, "pasteDeliveryMode") {
-        if matches!(raw, "auto" | "accessibility" | "clipboard" | "direct_typing") {
+        if matches!(raw, "auto" | "clipboard" | "direct_typing") {
             settings.paste_delivery_mode = raw.to_string();
         }
     }
@@ -2304,6 +2343,30 @@ mod tests {
 
         // Clean up temporary test subkey.
         let _ = winreg::HKCU.delete_subkey_all(&test_subkey);
+    }
+
+    #[test]
+    fn unreadable_settings_come_back_from_the_last_good_copy_or_locked_down() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = AppPaths::from_root(tmp.path());
+        paths.ensure_dirs().unwrap();
+        let mgr = SettingsManager::load(paths.clone()).unwrap();
+        mgr.update(|s| s.history_retention_days = 30).unwrap();
+        // The copy follows every save, not only each launch: a change made since opening is kept.
+        mgr.update(|s| s.hotkey_trigger = "f23".into()).unwrap();
+        fs::write(paths.settings_file(), b"{ broken").unwrap();
+        let back = SettingsManager::load(paths.clone()).unwrap();
+        assert!(back.load_problem().is_some());
+        assert_eq!(back.snapshot().history_retention_days, 30, "the last good copy");
+        assert_eq!(back.snapshot().hotkey_trigger, "f23", "as it was last saved");
+        assert!(!back.snapshot().local_only_mode);
+        // No copy at all: defaults, with nothing sent to the cloud.
+        fs::remove_file(paths.settings_file().with_extension("json.bak")).unwrap();
+        fs::write(paths.settings_file(), b"{ broken").unwrap();
+        let locked = SettingsManager::load(paths.clone()).unwrap();
+        assert!(locked.snapshot().local_only_mode);
+        // Written back: the next reader agrees.
+        assert!(SettingsManager::load(paths).unwrap().snapshot().local_only_mode);
     }
 
     #[test]

@@ -7,7 +7,8 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    GetClipboardFormatNameW, GetClipboardSequenceNumber, OpenClipboard, SetClipboardData,
+    GetClipboardFormatNameW, GetClipboardSequenceNumber, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
@@ -59,7 +60,8 @@ impl PasteDeliveryMode {
     pub fn from_wire(raw: &str) -> Self {
         match raw {
             "clipboard" => Self::Clipboard,
-            "keystroke" => Self::Keystroke,
+            // "Digitação direta" in the settings: typed key by key, the clipboard untouched.
+            "direct_typing" | "keystroke" => Self::Keystroke,
             _ => Self::Automatic,
         }
     }
@@ -269,7 +271,25 @@ fn write_clipboard_formats(formats: &[(u32, Vec<u8>)]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn write_clipboard_unicode(text: &str) -> anyhow::Result<()> {
+/// Windows' own markers for clipboard content: what the app puts there never goes to the cloud
+/// clipboard (synced across devices through the Microsoft account), and text that is there only
+/// to be pasted is kept out of the history (Win+V) and of clipboard managers as well.
+fn mark_clipboard_private(transient: bool) {
+    let mut markers = vec![(w!("CanUploadToCloudClipboard"), 0u32.to_le_bytes().to_vec())];
+    if transient {
+        markers.push((w!("CanIncludeInClipboardHistory"), 0u32.to_le_bytes().to_vec()));
+        markers.push((w!("ExcludeClipboardContentFromMonitorProcessing"), vec![0u8]));
+    }
+    for (name, data) in markers {
+        let format = unsafe { RegisterClipboardFormatW(name) };
+        if format == 0 || set_clipboard_format_raw(format, &data).is_err() {
+            tracing::warn!("could not mark the clipboard content as private");
+        }
+    }
+}
+
+/// `transient`: the text is only there to be pasted (the clipboard is put back after).
+fn write_clipboard_unicode(text: &str, transient: bool) -> anyhow::Result<()> {
     let normalized = normalize_line_endings_for_paste(text);
     let mut units: Vec<u16> = normalized.encode_utf16().collect();
     units.push(0);
@@ -278,12 +298,14 @@ fn write_clipboard_unicode(text: &str) -> anyhow::Result<()> {
         bytes.extend_from_slice(&u.to_le_bytes());
     }
     unsafe { EmptyClipboard() }?;
-    set_clipboard_format_raw(CF_UNICODETEXT, &bytes)
+    set_clipboard_format_raw(CF_UNICODETEXT, &bytes)?;
+    mark_clipboard_private(transient);
+    Ok(())
 }
 
 pub fn copy_to_clipboard(text: &str) -> anyhow::Result<()> {
     let _lock = ClipboardLock::acquire()?;
-    write_clipboard_unicode(text)
+    write_clipboard_unicode(text, false)
 }
 
 pub fn read_clipboard_text() -> Option<String> {
@@ -435,7 +457,7 @@ pub fn deliver_text(
         if !keep_clipboard && matches!(prior, PriorClipboard::Unsupported) {
             None
         } else {
-            if let Err(err) = write_clipboard_unicode(text) {
+            if let Err(err) = write_clipboard_unicode(text, !keep_clipboard) {
                 match &prior {
                     PriorClipboard::Formats(formats) => {
                         let _ = write_clipboard_formats(formats);
@@ -565,7 +587,7 @@ mod tests {
         let _lock = ClipboardLock::acquire().expect("acquire owner HWND clipboard lock");
         let host_prior = capture_prior_clipboard_locked();
         if !matches!(host_prior, PriorClipboard::Unsupported) {
-            write_clipboard_unicode("Entrelinhas owner HWND clipboard test").expect("write UTF-16");
+            write_clipboard_unicode("Entrelinhas owner HWND clipboard test", true).expect("write UTF-16");
             match capture_prior_clipboard_locked() {
                 PriorClipboard::Formats(formats) => {
                     let utf16 = formats

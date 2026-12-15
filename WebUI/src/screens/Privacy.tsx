@@ -200,7 +200,7 @@ export function PrivacyScreen({
           <div className="set">
             <div>
               <b>Apagar dados locais</b>
-              <small>Remove todos os ditados, memos e reuniões, com as gravações, o histórico do diário, o arquivo em Markdown e as estatísticas. As configurações continuam.</small>
+              <small>Remove todos os ditados, memos e reuniões, com as gravações, o histórico do diário, o arquivo em Markdown e as estatísticas, e também o vocabulário, os links, as pastas, as regras de organização e as vozes reconhecidas. Ficam as configurações e as chaves.</small>
             </div>
             {confirmClear ? (
               <div className="wr-link-acts">
@@ -256,25 +256,24 @@ export function PrivacyScreen({
             </Switch.Root>
           </div>
 
-          {(s?.ambientContextEnabled || (excluded?.excluded.length ?? 0) > 0) && (
           <div className="wr-subblock">
             <span className="eyebrow">Apps ignorados</span>
-            <p className="set-card-desc">Os apps listados aqui nunca são lidos para o contexto da tela.</p>
-            {s?.ambientContextEnabled && <div className="wr-link-form">
+            <p className="set-card-desc">O Entrelinhas nunca lê o que está nestes apps: nem para o contexto da tela, nem o texto em volta de onde você dita. Campos de senha nunca são lidos, em app nenhum.</p>
+            <div className="wr-link-form">
               <input
                 className="ai-input"
-                placeholder="com.example.app"
+                placeholder="Nome do app ou do programa (ex.: chrome.exe)"
                 value={newBundle}
                 onChange={(e) => setNewBundle(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") addBundle(newBundle); }}
-                aria-label="ID do app a ignorar"
+                aria-label="App a ignorar"
               />
               <button className="btn s sm" type="button" disabled={!newBundle.trim()} onClick={() => addBundle(newBundle)}>
                 Ignorar
               </button>
-            </div>}
+            </div>
 
-            {s?.ambientContextEnabled && (excluded?.runningApps.length ?? 0) > 0 && (
+            {(excluded?.runningApps.length ?? 0) > 0 && (
               <div className="pr-chips">
                 {excluded!.runningApps.slice(0, 8).map((app) => (
                   <button key={app.bundleId} type="button" className="md-ask-chip" onClick={() => addBundle(app.bundleId)}>
@@ -298,7 +297,6 @@ export function PrivacyScreen({
               ))}
             </div>
           </div>
-          )}
           </SettingsSection>
 
         <SettingsSection id="sec-local-http-api" title="API HTTP local" description="Deixa outros programas deste computador buscarem no seu acervo." action={<><span className={"set-badge" + (s?.localAPIRunning ? " on" : "")}>

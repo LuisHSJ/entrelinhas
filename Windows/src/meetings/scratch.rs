@@ -29,6 +29,11 @@ pub struct MeetingNote {
     pub user_notes: String,
     pub room_mode: bool,
     pub recovery_attempts: u32,
+    /// The marks made so far ("Marcar momento"), kept with the notes.
+    pub bookmarks: Vec<crate::meetings::MeetingBookmark>,
+    /// The calendar event and the call's link, when the meeting came from one.
+    pub event_id: Option<String>,
+    pub detect_url: Option<String>,
 }
 
 pub fn note_path(audio_dir: &Path, id: &str) -> PathBuf {

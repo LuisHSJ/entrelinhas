@@ -18,6 +18,7 @@ import {
 import { AIActivityBanner, AIStatusPill, useAIStatus } from "../components/AIStatusPill";
 import { AskTemplatesManager } from "../components/AskTemplatesManager";
 import { Icons } from "../components/Icons";
+import { notify, reportError } from "../components/AppErrors";
 import { MicPicker, Notes } from "../components/MeetingPanel";
 import { BrandMark } from "../components/AppLogo";
 import { autoStopHeadline, autoStopLeft, liveElapsed, useOptionalMeetings } from "../meetings";
@@ -44,6 +45,30 @@ import { MeetingPlayer, type PlayRequest } from "./MeetingPlayer";
 
 type Tab = "notes" | "transcript";
 
+/** After "Refazer": a way back to the ata it replaced, for a few seconds. */
+function offerUndoRegenerate(before: MeetingDetail, onRestored: (m: MeetingDetail) => void) {
+  if (!before.enhancedNotes?.trim()) return;
+  notify({
+    text: "Ata refeita.",
+    actionLabel: "Desfazer",
+    ms: 12000,
+    onAction: () => {
+      call("meetings.restoreNotes", {
+        id: before.id,
+        summary: before.summary,
+        enhancedNotes: before.enhancedNotes,
+        enhancedNotesEngine: before.enhancedNotesEngine ?? null,
+        actionItems: before.actionItems,
+        templateId: before.templateId ?? null,
+      })
+        .then(onRestored)
+        .catch((e: unknown) => reportError(errorText(e) || "Não foi possível voltar à ata anterior."));
+    },
+  });
+}
+
+/** The notes engine of an ata the user edited (set by `meetings.update`). */
+const EDITED_BY_HAND = "Editada por você";
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error:\s*/, "");
 
 const dayFmt = new Intl.DateTimeFormat("pt-BR", { weekday: "short", month: "short", day: "numeric" });
@@ -427,6 +452,8 @@ export function MeetingDetailScreen({
   const [templates, setTemplates] = useState<MeetingTemplateDTO[]>([]);
   const [regenTemplateId, setRegenTemplateId] = useState<string>("");
   const [regenerating, setRegenerating] = useState(false);
+  /** "Refazer" asked over an ata edited by hand, waiting for a yes (with the model it asked for). */
+  const [confirmRegen, setConfirmRegen] = useState<{ meetingId: string; templateId?: string } | null>(null);
   const [renamingSpeaker, setRenamingSpeaker] = useState<{ key: string; label: string } | null>(null);
   const [speakerDraft, setSpeakerDraft] = useState("");
   const [hoveredSpeaker, setHoveredSpeaker] = useState<string | null>(null);
@@ -813,11 +840,18 @@ export function MeetingDetailScreen({
     }
   };
 
+  // An ata edited by hand is asked about first: "Refazer" writes a new one over it.
+  const askToRegenerate = (overrideTemplateId?: string) => {
+    if (m?.enhancedNotesEngine === EDITED_BY_HAND) setConfirmRegen({ meetingId: m.id, templateId: overrideTemplateId });
+    else void regenerateNotes(overrideTemplateId);
+  };
   const regenerateNotes = async (overrideTemplateId?: string) => {
     if (!m || regenerating) return;
+    setConfirmRegen(null);
     if (overrideTemplateId !== undefined) setRegenTemplateId(overrideTemplateId);
     setRegenerating(true);
     setError(null);
+    const before = m;
     try {
       const updated = await call("meetings.regenerateNotes", {
         id: m.id,
@@ -826,6 +860,10 @@ export function MeetingDetailScreen({
       });
       setM(updated);
       setRegenTemplateId(updated.templateId ?? "");
+      offerUndoRegenerate(before, (restored) => {
+        setM((cur) => (cur?.id === restored.id ? restored : cur));
+        setRegenTemplateId(restored.templateId ?? "");
+      });
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -1023,7 +1061,7 @@ export function MeetingDetailScreen({
         ...templates.map((tpl) => ({ value: tpl.id, label: tpl.name })),
       ],
       onValueChange: (v: string) => {
-        void regenerateNotes(v);
+        askToRegenerate(v);
       },
     },
     ...(onOpenAISettings
@@ -1134,7 +1172,7 @@ export function MeetingDetailScreen({
                             placeholder="Nome do participante"
                             aria-label={`Renomear ${sp.label}`}
                           />
-                          {m.voiceIdEnabled !== false && (
+                          {m.voiceIdEnabled && (
                             <small className="md-spk-hint">O Entrelinhas vai memorizar esta voz</small>
                           )}
                           <div className="md-spk-form-acts">
@@ -1233,14 +1271,14 @@ export function MeetingDetailScreen({
               </div>
             );
           })}
-          {onOpenSettings && (
+          {onOpenSettings && m.voiceIdEnabled !== undefined && (
             <button
               type="button"
               className="md-vid-btn"
               data-tip="Gerenciar o reconhecimento de voz em Configurações"
               onClick={onOpenSettings}
             >
-              {m.voiceIdEnabled !== false ? "ID de voz: ligado" : "ID de voz: desligado"}
+              {m.voiceIdEnabled ? "ID de voz: ligado" : "ID de voz: desligado"}
             </button>
           )}
         </div>
@@ -1326,7 +1364,7 @@ export function MeetingDetailScreen({
                   className="md-split-main"
                   type="button"
                   disabled={regenerating}
-                  onClick={() => void regenerateNotes()}
+                  onClick={() => askToRegenerate()}
                 >
                   <Icons.refresh />
                   <span>{regenerating ? "Refazendo…" : "Refazer"}</span>
@@ -1393,6 +1431,13 @@ export function MeetingDetailScreen({
                   fallbackWarning={null}
                   onSwitchEngine={onOpenAISettings}
                 />
+              )}
+              {!enhancing && confirmRegen?.meetingId === m.id && (
+                <p className="md-stop-ai" role="alert">
+                  <small>Você editou esta ata. Refazer escreve uma nova no lugar (dá para desfazer logo depois).</small>
+                  <button type="button" className="btn p sm" onClick={() => void regenerateNotes(confirmRegen.templateId)}>Refazer mesmo assim</button>
+                  <button type="button" className="btn g sm" onClick={() => setConfirmRegen(null)}>Manter</button>
+                </p>
               )}
               {enhancing && (
                 <p className="md-stop-ai">
