@@ -23,7 +23,7 @@ pub use shell::{
     open_url, open_windows_calendar_settings, open_windows_microphone_privacy, pick_folder,
     pick_open_files, pick_save_file, reveal_in_explorer, FileDialogFilter,
 };
-pub use single_instance::{notify_existing_instance, SingleInstanceGuard};
+pub use single_instance::SingleInstanceGuard;
 pub use window_chrome::{
     apply_rounded_corners_and_theme, capture_hwnd_png, restore_or_focus_hwnd,
     set_exclude_from_capture,

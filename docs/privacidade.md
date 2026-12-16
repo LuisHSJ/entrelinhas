@@ -30,8 +30,8 @@ clicar para procurar atualizações.
 
 O que cada serviço faz com o que recebe está na política dele.
 
-**Telemetria:** o código herdado do Resonant tem um módulo de estatísticas de uso (PostHog). Ele só
-funciona se quem compila fornecer uma chave; sem ela, que é o normal aqui, nada é enviado.
+**Telemetria:** nenhuma. O módulo de estatísticas de uso (PostHog) herdado do Resonant foi tirado
+na 1.2.0: o app não manda nada sobre como é usado.
 
 ## O que fica guardado
 
@@ -97,7 +97,9 @@ consultar: se ele roda na nuvem, o conteúdo vai para lá.
 - **Gravações sem item:** as versões de teste, anteriores à 1.0.0, deixavam esses áudios, e os de
   itens excluídos, em `audio\`. Se houver algum, Privacidade mostra quantos são e quanto ocupam, com
   um botão para limpar só eles.
-- **Desinstalar** mantém os dados. Para apagar tudo, remova depois as duas pastas citadas acima.
+- **Desinstalar** pergunta se deve apagar os modelos baixados (vários GB, que podem ser baixados de
+  novo). Suas reuniões, ditados e anotações ficam. Para apagar tudo, remova depois as duas pastas
+  citadas acima.
 
 ## Gravar outras pessoas
 

@@ -95,7 +95,7 @@ pub fn load_app_icon() -> Option<Icon> {
 }
 
 pub fn resonant_origin() -> String {
-    if let Ok(dev) = std::env::var("ENTRELINHAS_WEBUI_DEV_URL") {
+    if let Some(dev) = crate::paths::dev_env("ENTRELINHAS_WEBUI_DEV_URL") {
         let trimmed = dev.trim().trim_end_matches('/');
         if !trimmed.is_empty() {
             return trimmed.to_string();
@@ -373,7 +373,7 @@ pub fn create_webview_for_surface(
 
     let ipc_state = Arc::clone(&state);
     let ipc_proxy = proxy.clone();
-    let ipc_dev = std::env::var("ENTRELINHAS_WEBUI_DEV_URL").ok();
+    let ipc_dev = crate::paths::dev_env("ENTRELINHAS_WEBUI_DEV_URL");
     let nav_dev = ipc_dev.clone();
 
     let audio_state = Arc::clone(&state);
@@ -1294,7 +1294,7 @@ pub fn run_gui_app(state: Arc<AppState>, quit_flag: Option<Arc<std::sync::atomic
 
     // Dev: ENTRELINHAS_CAPTIONS_AUTOSTART=1 turns the live subtitles on at launch, for testing
     // with real audio.
-    if std::env::var("ENTRELINHAS_CAPTIONS_AUTOSTART").is_ok_and(|v| v == "1") {
+    if crate::paths::dev_env("ENTRELINHAS_CAPTIONS_AUTOSTART").is_some_and(|v| v == "1") {
         let st = Arc::clone(&state);
         state.tokio_rt.spawn_blocking(move || {
             if let Err(e) = st.start_captions() {

@@ -1266,15 +1266,10 @@ fn export_diagnostics_zip(state: &AppState) -> Result<PathBuf, BridgeError> {
     let ps = state.settings.snapshot();
     let s = state.full_settings_dto();
     let has_webhook_secret = !s.meeting_webhook_secret.is_empty();
-    let posthog_id = state
-        .analytics
-        .distinct_id()
-        .unwrap_or_else(|| "off".to_string());
     let sanitized_settings = json!({
         "platform": "windows",
         "hipaaMode": s.hipaa_mode,
         "analyticsEnabled": s.analytics_enabled,
-        "postHogId": posthog_id,
         "selectedModelId": ps.selected_model_id,
         "transcriptionLanguage": s.transcription_language,
         "primedLanguages": s.primed_languages,
@@ -1312,7 +1307,6 @@ fn export_diagnostics_zip(state: &AppState) -> Result<PathBuf, BridgeError> {
         "platform": "windows",
         "version": env!("CARGO_PKG_VERSION"),
         "arch": std::env::consts::ARCH,
-        "postHogId": posthog_id,
         "dictationCount": state.store.count_dictations().unwrap_or(0),
         "meetingCount": state.store.count_completed_meetings().unwrap_or(0),
         "memoCount": state.store.count_memos().unwrap_or(0),

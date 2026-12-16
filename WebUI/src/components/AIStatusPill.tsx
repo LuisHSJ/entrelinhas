@@ -320,6 +320,15 @@ export function AIStatusPill({
   );
 }
 
+/** When each keyed activity started, so its timer keeps counting when the banner is shown again
+ * (another tab, the same meeting opened again) instead of starting over. */
+const activityStarts = new Map<string, number>();
+
+/** Forgets a keyed activity's start once it is over, so the next one counts from zero. */
+export function forgetActivityTimer(key: string) {
+  activityStarts.delete(key);
+}
+
 export function AIActivityBanner({
   active,
   justFinished = false,
@@ -328,6 +337,7 @@ export function AIActivityBanner({
   engineId,
   phases,
   startedAtMs = null,
+  timerKey = null,
   fallbackWarning = null,
   onSwitchEngine,
 }: {
@@ -338,6 +348,8 @@ export function AIActivityBanner({
   engineId?: string | null;
   phases?: { title: string; state: "pending" | "active" | "complete" }[];
   startedAtMs?: number | null;
+  /** Keeps the timer's start across remounts. */
+  timerKey?: string | null;
   fallbackWarning?: string | null;
   onSwitchEngine?: () => void;
 }) {
@@ -348,12 +360,16 @@ export function AIActivityBanner({
       setElapsedMs(0);
       return;
     }
-    const base = startedAtMs ?? Date.now();
+    let base = startedAtMs ?? Date.now();
+    if (startedAtMs == null && timerKey) {
+      base = activityStarts.get(timerKey) ?? base;
+      activityStarts.set(timerKey, base);
+    }
     const tick = () => setElapsedMs(Math.max(0, Date.now() - base));
     tick();
     const id = window.setInterval(tick, 100);
     return () => window.clearInterval(id);
-  }, [active, startedAtMs]);
+  }, [active, startedAtMs, timerKey]);
 
   if (!active && !justFinished && !fallbackWarning) return null;
 

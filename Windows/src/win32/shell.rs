@@ -87,9 +87,10 @@ pub fn open_agent_deep_link(raw: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Registers the `entrelinhas://` custom URI protocol in per-user HKCU so agent links reopen Entrelinhas.
+/// Points `entrelinhas://` links at this program. Only the installed copy does it: a build run from
+/// the code (for tests) would otherwise take the links over from the installed app.
 pub fn ensure_resonant_protocol_registered() {
-    if cfg!(test) {
+    if cfg!(test) || !crate::paths::is_installed_copy() {
         return;
     }
     let Ok(exe) = std::env::current_exe() else {

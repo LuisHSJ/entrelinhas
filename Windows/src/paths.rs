@@ -364,6 +364,28 @@ fn non_empty_path(val: Option<OsString>) -> Option<PathBuf> {
     }
 }
 
+/// True for the copy the installer put on disk: its uninstaller sits next to it.
+pub fn is_installed_copy() -> bool {
+    static INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *INSTALLED.get_or_init(|| {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("unins000.exe").is_file()))
+            .unwrap_or(false)
+    })
+}
+
+/// A switch for tests and development (where the AI server, the speech engine or the page come
+/// from, settings meant for evaluations). Read in builds made from the code, never in the
+/// installed app, so a variable left on the computer can't change what the app loads.
+pub fn dev_env(name: &str) -> Option<String> {
+    if !cfg!(debug_assertions) && is_installed_copy() {
+        return None;
+    }
+    std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;

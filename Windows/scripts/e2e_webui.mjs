@@ -389,8 +389,7 @@ function windowsBridgeInitScript() {
           folderId: "f-eng",
           pinned: true,
           templateId: "topics",
-          speakerAliases: {},
-          appleNotesSynced: false
+          speakerAliases: {}
         };
       case "models.list":
         return {
@@ -606,8 +605,6 @@ function windowsBridgeInitScript() {
         ];
       case "calendar.state":
         return { status: "authorized", accounts: [{ title: "Local ICS Calendars", kind: "local", calendars: 1 }], eventsToday: 1 };
-      case "appleNotes.status":
-        return { available: false, enabled: false, folderName: "", accountName: "", includeTranscript: false, accounts: [], folders: [] };
       case "update.status":
       case "app.updateState":
         return { available: false, version: "1.0.0", displayVersion: "1.0.0", phase: null, title: null, subtitle: null, canRelaunch: false };

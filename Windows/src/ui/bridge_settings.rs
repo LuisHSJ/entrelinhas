@@ -212,60 +212,6 @@ pub async fn handle(
             }))
         }
 
-        // --- Apple Notes (always disabled on Windows) ---
-        "appleNotes.status"
-        | "appleNotes.configure"
-        | "appleNotes.syncAll"
-        | "appleNotes.openNote"
-        | "appleNotes.openFolder"
-        | "appleNotes.openPrivacy" => {
-            if matches!(method, "appleNotes.openNote" | "appleNotes.openFolder" | "appleNotes.openPrivacy") {
-                return Ok(json!({ "ok": false }));
-            }
-            Ok(json!({
-                "enabled": false,
-                "folderName": "Entrelinhas",
-                "accountName": "",
-                "includeTranscript": false,
-                "availableAccounts": [],
-                "permissionStatus": "notDetermined",
-                "isSyncing": false,
-                "progressCompleted": 0,
-                "progressTotal": 0,
-                "syncedCount": 0,
-                "totalCount": 0,
-                "lastSyncedAt": null,
-                "lastSummary": null,
-                "lastError": null,
-            }))
-        }
-        "appleNotes.syncMeeting" => Ok(json!({
-            "ok": false,
-            "synced": false,
-            "skipped": true,
-            "action": null,
-            "error": "A sincronização com o Apple Notes só está disponível no macOS.",
-        })),
-
-        // --- Local iOS Sync (macOS Bonjour/AWDL feature; disabled on Windows) ---
-        "localSync.status"
-        | "localSync.setEnabled"
-        | "localSync.startPairing"
-        | "localSync.cancelPairing"
-        | "localSync.unpairDevice" => Ok(json!({
-            "enabled": false,
-            "isRunning": false,
-            "serviceName": null,
-            "listeningPort": null,
-            "pairedDevices": [],
-            "activePairing": null,
-            "lastSyncedAt": null,
-            "lastSummary": null,
-            "lastError": null,
-            "pendingTranscriptions": 0,
-            "isTranscribingMobileAudio": false,
-        })),
-
         // --- Backup ---
         "backup.exportLocal" => {
             let default_name = format!(

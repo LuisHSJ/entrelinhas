@@ -217,7 +217,6 @@ pub struct MeetingDetail {
     pub pinned: bool,
     pub template_id: Option<String>,
     pub speaker_aliases: HashMap<String, String>,
-    pub apple_notes_synced: bool,
     pub enhanced_notes_engine: Option<String>,
     pub is_enhancing_notes: bool,
 }
@@ -275,7 +274,6 @@ impl MeetingRecord {
             pinned: self.pinned,
             template_id: self.template_id.clone(),
             speaker_aliases: self.speaker_aliases.clone(),
-            apple_notes_synced: false,
             enhanced_notes_engine: self.enhanced_notes_engine.clone(),
             is_enhancing_notes: false,
         }
@@ -3073,7 +3071,6 @@ mod tests {
         let detail = store.get_meeting("m-new").unwrap().unwrap().to_detail();
         let detail_json = serde_json::to_value(&detail).unwrap();
         assert_eq!(detail_json["conferencingURL"], "https://zoom.us/j/12345");
-        assert_eq!(detail_json["appleNotesSynced"], false);
 
         store
             .insert_ambient_snapshot(&AmbientSnapshotRecord {

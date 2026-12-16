@@ -65,8 +65,7 @@
 /* A heading still inside a card (a sub-group) reads as a small title, not a label. */
 .set-page .set-card > .eyebrow:first-child,
 .set-page .set-card > .set-card-h .eyebrow,
-.set-page .set-card > .ins-card-head .eyebrow,
-.set-page .set-card > .notes-head .eyebrow {
+.set-page .set-card > .ins-card-head .eyebrow {
   display: block; font: 600 13px/20px var(--sans); letter-spacing: -.01em; text-transform: none; color: var(--ink);
 }
 .set-page .set-card:not(.sl-card) > .eyebrow:first-child { margin-bottom: var(--s-1); }

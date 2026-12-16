@@ -13,7 +13,8 @@ use entrelinhas::e2e_tour::run_visual_tour;
 use entrelinhas::paths::AppPaths;
 use entrelinhas::settings::SettingsManager;
 use entrelinhas::win32::single_instance::{
-    ask_running_instance_to_quit, listen_for_quit_requests, notify_existing_instance, SingleInstanceGuard,
+    ask_running_instance_to_quit, ask_running_instance_to_show, listen_for_quit_requests, listen_for_show_requests,
+    single_instance_mutex_name, SingleInstanceGuard,
 };
 
 fn init_logging() {
@@ -22,7 +23,12 @@ fn init_logging() {
         entrelinhas::applog::open(&paths.logs_dir);
     }
     entrelinhas::applog::install_panic_hook();
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // An empty RUST_LOG (left by a script) would turn the log off; it counts as not set.
+    let filter = std::env::var("RUST_LOG")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .and_then(|v| EnvFilter::try_new(v).ok())
+        .unwrap_or_else(|| EnvFilter::new("info"));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_ansi(false)
@@ -46,7 +52,7 @@ fn main() -> ExitCode {
                 .skip(1)
                 .find(|a| {
                     let lower = a.to_ascii_lowercase();
-                    lower.starts_with("entrelinhas://") || lower.starts_with("resonantmac://")
+                    lower.starts_with("entrelinhas://")
                 })
                 .cloned()
         });
@@ -105,16 +111,34 @@ fn main() -> ExitCode {
     match run_gui(open_url_arg) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("Entrelinhas exited with error: {err}");
+            let detail = format!("{err:#}");
+            tracing::error!(error = %detail, "Entrelinhas could not start");
             entrelinhas::win32::window_chrome::show_fatal_error_dialog(
-                "Entrelinhas failed to start",
-                &format!(
-                    "Entrelinhas could not start.\n\n{err}\n\nMake sure the Microsoft Edge WebView2 Runtime is installed."
-                ),
+                "O Entrelinhas não abriu",
+                &start_failure_message(&detail, entrelinhas::applog::log_dir().as_deref()),
             );
             ExitCode::from(1)
         }
     }
+}
+
+/// What the person sees when the app cannot open: the real error, WebView2 named only when the
+/// error is about it, and where the log is.
+fn start_failure_message(detail: &str, log_dir: Option<&std::path::Path>) -> String {
+    let mut msg = format!("O Entrelinhas não conseguiu abrir.\n\nErro: {detail}");
+    if detail.to_lowercase().contains("webview") {
+        msg.push_str(
+            "\n\nO erro é do Microsoft Edge WebView2, que mostra a janela do Entrelinhas. \
+             Instale ou repare o WebView2 Runtime pelo site da Microsoft e abra de novo.",
+        );
+    }
+    if let Some(dir) = log_dir {
+        msg.push_str(&format!(
+            "\n\nO registro com os detalhes está em:\n{}",
+            dir.join(entrelinhas::applog::LOG_FILE).display()
+        ));
+    }
+    msg
 }
 
 fn run_mcp_mode() -> anyhow::Result<()> {
@@ -158,7 +182,7 @@ fn run_visual_tour_cli(out_dir: PathBuf) -> anyhow::Result<()> {
 
 fn run_gui(open_url: Option<String>) -> anyhow::Result<()> {
     let _instance_guard =
-        match SingleInstanceGuard::acquire("Local\\EntrelinhasSingleInstance") {
+        match SingleInstanceGuard::acquire(&single_instance_mutex_name()) {
             Ok(guard) => guard,
             Err(err) => {
                 tracing::warn!(error = %err, "Single-instance mutex check failed; continuing");
@@ -174,7 +198,7 @@ fn run_gui(open_url: Option<String>) -> anyhow::Result<()> {
                 );
             }
         }
-        notify_existing_instance("Entrelinhas");
+        ask_running_instance_to_show();
         return Ok(());
     }
     run_gui_inner(open_url)
@@ -197,5 +221,30 @@ fn run_gui_inner(open_url: Option<String>) -> anyhow::Result<()> {
         let st = std::sync::Arc::clone(&state);
         listen_for_quit_requests(move || st.emit_host(entrelinhas::app_state::HostEvent::Quit));
     }
+    {
+        let st = std::sync::Arc::clone(&state);
+        listen_for_show_requests(move || st.emit_host(entrelinhas::app_state::HostEvent::ShowMain { route: None }));
+    }
     entrelinhas::ui::windows::run_gui_app(state, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::start_failure_message;
+    use std::path::Path;
+
+    #[test]
+    fn start_failure_names_webview_only_when_the_error_is_about_it() {
+        let other = start_failure_message("resolve Entrelinhas paths: access denied", None);
+        assert!(other.contains("access denied"));
+        assert!(!other.contains("WebView2"));
+        let webview = start_failure_message("create WebView: WebView2 runtime not found", None);
+        assert!(webview.contains("WebView2 Runtime"));
+    }
+
+    #[test]
+    fn start_failure_points_to_the_log() {
+        let msg = start_failure_message("boom", Some(Path::new(r"C:\dados\logs")));
+        assert!(msg.contains(r"C:\dados\logs\entrelinhas.log"));
+    }
 }

@@ -43,14 +43,6 @@ if (Test-Path $EnvLocalPath) {
     }
 }
 
-if (-not $DebugBuild -and [string]::IsNullOrWhiteSpace($env:ENTRELINHAS_POSTHOG_API_KEY)) {
-    $requirePostHog = "$($env:ENTRELINHAS_REQUIRE_POSTHOG_API_KEY)".ToLowerInvariant()
-    if ($requirePostHog -in @("1", "true", "yes")) {
-        throw "Missing ENTRELINHAS_POSTHOG_API_KEY. Export it or set it in .env.local for release builds."
-    }
-    Write-Warning "Building Windows release binary without ENTRELINHAS_POSTHOG_API_KEY; PostHog product analytics will be disabled at runtime."
-}
-
 if (-not $SkipWebUI) {
     Write-Host "Building WebUI single-file bundle..."
     Push-Location $WebUIDir

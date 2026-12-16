@@ -199,9 +199,23 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  DataDir: String;
+  ModelsDir: String;
 begin
   if CurUninstallStep = usPostUninstall then
   begin
+    { The downloaded models take several GB and can be downloaded again, so the person decides.
+      What they recorded and wrote is never deleted here. }
+    DataDir := ExpandConstant('{localappdata}\Entrelinhas');
+    ModelsDir := DataDir + '\models';
+    if (not UninstallSilent()) and DirExists(ModelsDir) then
+    begin
+      if MsgBox('Apagar também os modelos de fala e de IA que o Entrelinhas baixou? Eles ocupam vários GB e podem ser baixados de novo.' + #13#10#13#10 +
+                'Suas reuniões, ditados e anotações não são apagados. Eles continuam em:' + #13#10 + DataDir,
+                mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+        DelTree(ModelsDir, True, True, True);
+    end;
     RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Entrelinhas');
     RegDeleteKeyIncludingSubkeys(HKEY_CURRENT_USER, 'Software\Classes\AppUserModelId\Entrelinhas.Desktop');
   end;

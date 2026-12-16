@@ -208,12 +208,8 @@ unsafe fn load_sym<T: Copy>(module: HMODULE, name_nul: &'static [u8]) -> Result<
 
 fn candidate_dll_dirs(_models_root: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    #[cfg(any(test, debug_assertions))]
-    if let Ok(env_dir) = std::env::var("ENTRELINHAS_TRANSCRIBE_DIR") {
-        let trimmed = env_dir.trim();
-        if !trimmed.is_empty() {
-            dirs.push(PathBuf::from(trimmed));
-        }
+    if let Some(env_dir) = crate::paths::dev_env("ENTRELINHAS_TRANSCRIBE_DIR") {
+        dirs.push(PathBuf::from(env_dir));
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {

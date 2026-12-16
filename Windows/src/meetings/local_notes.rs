@@ -43,9 +43,9 @@ e confira o gênero das palavras.";
 /// went from 73% to 86% of the points that matter, for about twice the time. Not for the E4B yet:
 /// its notes came out too long. `ENTRELINHAS_ATA_FATOS` (1 or 0) overrides it, for evaluations.
 pub fn facts_first(model_id: &str) -> bool {
-    match std::env::var("ENTRELINHAS_ATA_FATOS").as_deref() {
-        Ok("1") => true,
-        Ok("0") => false,
+    match crate::paths::dev_env("ENTRELINHAS_ATA_FATOS").as_deref() {
+        Some("1") => true,
+        Some("0") => false,
         _ => model_id == "12b",
     }
 }

@@ -512,7 +512,7 @@ impl CommandCallbackCoordinator {
             }
         };
         let scheme = parsed.scheme().to_ascii_lowercase();
-        if scheme != "entrelinhas" && scheme != "resonantmac" && scheme != "entrelinhas-dev" && scheme != "resonantmac-dev" {
+        if scheme != "entrelinhas" && scheme != "entrelinhas-dev" {
             let err = "Esquema de URL não suportado.".to_string();
             record_pairing_error(&self.inner, &err);
             return Err(err);

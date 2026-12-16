@@ -2336,7 +2336,7 @@ impl AppState {
     pub fn handle_incoming_url(self: &Arc<Self>, raw_url: &str) {
         let trimmed = raw_url.trim();
         let lower = trimmed.to_ascii_lowercase();
-        if !lower.starts_with("entrelinhas://") && !lower.starts_with("resonantmac://") {
+        if !lower.starts_with("entrelinhas://") {
             return;
         }
         if lower.contains("://commands") {
@@ -7517,7 +7517,7 @@ impl AppState {
                         .map(str::trim)
                         .find(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("- ["))
                     {
-                        synth.summary = first.trim_start_matches("- ").trim().chars().take(280).collect();
+                        synth.summary = crate::meetings::long_notes::short_summary(first.trim_start_matches("- "));
                     }
                     let tasks = extract_markdown_action_items(&md);
                     if !tasks.is_empty() {
@@ -7840,7 +7840,7 @@ impl AppState {
             {
                 let clean_summary = summary_line.trim_start_matches("- ").trim();
                 if !clean_summary.is_empty() {
-                    synth.summary = clean_summary.chars().take(280).collect();
+                    synth.summary = crate::meetings::long_notes::short_summary(clean_summary);
                 }
             }
             synth.enhanced_notes = trimmed.to_string();
@@ -9677,39 +9677,6 @@ mod tests {
         );
         assert_eq!(props.get("speech_after_would_stop"), Some(&json!(true)));
         assert_eq!(props.get("lead_time_seconds"), Some(&json!(59)));
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn app_state_analytics_session_and_hipaa_gate() {
-        let tmp = tempfile::tempdir().unwrap();
-        let state = AppState::new(AppPaths::from_root(tmp.path()), tokio::runtime::Handle::current())
-            .unwrap();
-
-        state.begin_gui_analytics_session();
-        // Unit tests disable live PostHog transport via cfg!(test).
-        assert!(!state.analytics.is_configured());
-        assert!(!state.analytics.is_telemetry_allowed());
-        assert!(state.analytics.distinct_id().is_none());
-
-        let state_file = state.paths.data_root.join("analytics_state.json");
-        let after_start: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&state_file).unwrap()).unwrap();
-        assert_eq!(after_start["launchCount"], 1);
-        assert_eq!(after_start["lastSessionCleanExit"], false);
-
-        state
-            .settings
-            .update(|s| {
-                s.hipaa_mode = true;
-            })
-            .unwrap();
-        state.analytics.sync_hipaa_mode(true);
-        assert!(!state.analytics.is_telemetry_allowed());
-
-        state.finish_gui_analytics_session();
-        let after_finish: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&state_file).unwrap()).unwrap();
-        assert_eq!(after_finish["lastSessionCleanExit"], true);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

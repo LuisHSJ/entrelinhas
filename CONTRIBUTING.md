@@ -40,10 +40,15 @@ Variáveis úteis:
 
 | Variável | Para quê |
 |---|---|
-| `ENTRELINHAS_DATA_DIR=<pasta>` | Usa outra pasta de dados, sem mexer na sua. O app já aberto tem de ser fechado antes |
+| `ENTRELINHAS_DATA_DIR=<pasta>` | Usa outra pasta de dados, sem mexer na sua. Pode ficar aberto junto com o app instalado: cada pasta tem a sua instância, e `--quit` só fecha a da mesma pasta |
 | `ENTRELINHAS_LLAMA_DIR=<pasta>` | Onde está o `llama-server.exe` (por padrão, `llama\` ao lado do programa) |
+| `ENTRELINHAS_TRANSCRIBE_DIR=<pasta>` | Onde está o `transcribe.dll` do Cohere Transcribe 2 (por padrão, `transcribe\` ao lado do programa; copie a pasta do app instalado para `target\release\`) |
 | `ENTRELINHAS_SEM_PLACA=1` | Age como um PC sem placa de vídeo |
 | `ENTRELINHAS_WEBVIEW_DEBUG_PORT=9333` | Abre o DevTools da interface nessa porta (só em builds de debug) |
+
+As variáveis de teste (`LLAMA_DIR`, `TRANSCRIBE_DIR`, `ATA_FATOS`, `WEBUI_DEV_URL`) só valem num
+build feito a partir do código. O app instalado as ignora, para que uma variável esquecida no
+computador não mude o que ele carrega.
 
 ## Estilo
 

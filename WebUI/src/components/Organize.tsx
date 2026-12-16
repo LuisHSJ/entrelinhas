@@ -139,7 +139,6 @@ export interface ItemMenuActions {
   onEditTags: (item: FeedItem) => void;
   onAutoTag?: (item: FeedItem) => void;
   showTags?: boolean;
-  appleNotes?: { synced: boolean; copied?: boolean; busy?: boolean; onSelect: () => void };
   onDelete?: (item: FeedItem) => void;
 }
 
@@ -301,16 +300,6 @@ export function buildItemMenuSpec(item: FeedItem, folders: FolderSummary[], acti
         onSelect: () => { void call("meetings.revealFile", { id: item.id }); },
       });
     }
-    if (actions.appleNotes && !isWindowsPlatform()) {
-      const { synced, copied, busy, onSelect } = actions.appleNotes;
-      entries.push({
-        type: "item",
-        label: copied ? "Backup feito no Apple Notes" : synced ? "Abrir no Apple Notes" : "Fazer backup no Apple Notes",
-        icon: copied ? <Icons.check /> : <Icons.note />,
-        disabled: busy,
-        onSelect,
-      });
-    }
     if (actions.onDelete) {
       entries.push({ type: "separator" });
       entries.push({
@@ -452,7 +441,6 @@ export function ItemMenu({
   onEditTags,
   onAutoTag,
   showTags,
-  appleNotes,
   onDelete,
   onOpenNotes,
   onOpenTranscript,
@@ -469,7 +457,6 @@ export function ItemMenu({
   onEditTags: () => void;
   onAutoTag?: () => void;
   showTags?: boolean;
-  appleNotes?: { synced: boolean; copied?: boolean; busy?: boolean; onSelect: () => void };
   onDelete?: (item: FeedItem) => void;
   onOpenNotes?: (item: FeedItem) => void;
   onOpenTranscript?: (item: FeedItem) => void;
@@ -485,7 +472,6 @@ export function ItemMenu({
     onEditTags: () => onEditTags(),
     onAutoTag: onAutoTag ? () => onAutoTag() : undefined,
     showTags,
-    appleNotes,
     onDelete,
     onOpenNotes,
     onOpenTranscript,

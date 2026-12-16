@@ -400,9 +400,6 @@ pub struct PersistedSettings {
     pub meeting_webhook_url: String,
     pub people_gravatar_lookup_enabled: bool,
 
-    // --- Apple Notes (always false on Windows) ---
-    pub apple_notes_sync_enabled: bool,
-
     // --- Privacy & API & MCP ---
     pub history_retention_days: i32,
     pub context_metadata_enabled: bool,
@@ -467,7 +464,6 @@ pub struct PersistedSettings {
     pub pro_intro_seen: bool,
     pub progression_intro_seen: bool,
     pub dictionary_intro_seen: bool,
-    pub has_used_trial: bool,
     pub archive_info_seen: bool,
     pub welcome_cards_dismissed: Vec<String>,
     pub sidebar_collapsed_sections: Vec<String>,
@@ -597,8 +593,6 @@ impl Default for PersistedSettings {
             meeting_webhook_url: String::new(),
             people_gravatar_lookup_enabled: false,
 
-            apple_notes_sync_enabled: false,
-
             history_retention_days: 90,
             context_metadata_enabled: true,
             // Off until asked for: it keeps a minute-by-minute record of the windows in use.
@@ -647,7 +641,6 @@ impl Default for PersistedSettings {
             pro_intro_seen: false,
             progression_intro_seen: false,
             dictionary_intro_seen: false,
-            has_used_trial: false,
             archive_info_seen: false,
             welcome_cards_dismissed: Vec::new(),
             sidebar_collapsed_sections: Vec::new(),
@@ -691,8 +684,6 @@ impl PersistedSettings {
         }
         // The screen-edge pill was a second meeting indicator with other buttons; everyone gets the bar.
         self.meeting_indicator_style = MEETING_INDICATOR_STYLE.to_string();
-        // Apple Notes is macOS-only; always force false on Windows.
-        self.apple_notes_sync_enabled = false;
         self.captions_text_size = self.captions_text_size.clamp(12, 40);
         // HIPAA mode revokes cloud personalization consent.
         if self.hipaa_mode {
@@ -2152,6 +2143,27 @@ mod tests {
     }
 
     #[test]
+    fn files_with_removed_mac_settings_still_load() {
+        let tmp = TempDir::new().unwrap();
+        let paths = AppPaths::from_root(tmp.path());
+        paths.ensure_dirs().unwrap();
+        // Keys from the macOS app that Windows never used (Apple Notes backup, trial flag).
+        fs::write(
+            paths.settings_file(),
+            r#"{"appleNotesSyncEnabled":true,"hasUsedTrial":true,"historyRetentionDays":30}"#,
+        )
+        .unwrap();
+        let mgr = SettingsManager::load(paths.clone()).unwrap();
+        assert!(mgr.load_problem().is_none());
+        assert_eq!(mgr.snapshot().history_retention_days, 30);
+        // The next save drops them.
+        mgr.update(|s| s.launch_at_login = false).unwrap();
+        let saved = fs::read_to_string(paths.settings_file()).unwrap();
+        assert!(!saved.contains("appleNotesSyncEnabled"));
+        assert!(!saved.contains("hasUsedTrial"));
+    }
+
+    #[test]
     fn screen_context_is_off_on_new_installs_and_kept_on_existing_ones() {
         let tmp = TempDir::new().unwrap();
         let paths = AppPaths::from_root(tmp.path());
@@ -2240,8 +2252,6 @@ mod tests {
         assert!(snap.hipaa_mode);
         assert!(snap.cloud_blocked());
         assert!(!snap.cloud_personalization_examples_enabled);
-        // Apple Notes is always false on Windows
-        assert!(!snap.apple_notes_sync_enabled);
 
         let full = reloaded.full_settings(&FullSettingsRuntimeContext {
             available_displays: vec![DisplayOption {

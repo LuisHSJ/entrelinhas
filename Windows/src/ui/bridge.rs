@@ -42,7 +42,7 @@ impl From<serde_json::Error> for BridgeError {
 }
 
 /// Exact 1:1 mirror of `BRIDGE_METHODS` in `WebUI/src/bridge.ts` (199 methods).
-pub const SUPPORTED_BRIDGE_METHODS: [&str; 206] = [
+pub const SUPPORTED_BRIDGE_METHODS: [&str; 194] = [
     "search.content",
     "meetings.export",
     "meetings.cancelNotes",
@@ -117,18 +117,6 @@ pub const SUPPORTED_BRIDGE_METHODS: [&str; 206] = [
     "commands.pairing.start",
     "commands.pairing.pending",
     "commands.pairing.cancel",
-    "appleNotes.status",
-    "appleNotes.configure",
-    "appleNotes.syncAll",
-    "appleNotes.syncMeeting",
-    "appleNotes.openNote",
-    "appleNotes.openFolder",
-    "appleNotes.openPrivacy",
-    "localSync.status",
-    "localSync.setEnabled",
-    "localSync.startPairing",
-    "localSync.cancelPairing",
-    "localSync.unpairDevice",
     "dictionary.list",
     "dictionary.add",
     "dictionary.delete",
@@ -252,7 +240,7 @@ pub const SUPPORTED_BRIDGE_METHODS: [&str; 206] = [
 ];
 
 /// Exact 1:1 mirror of `PUSH_EVENTS` in `WebUI/src/bridge.ts` (20 events).
-pub const SUPPORTED_PUSH_EVENTS: [&str; 20] = [
+pub const SUPPORTED_PUSH_EVENTS: [&str; 18] = [
     "feed.changed",
     "import.progress",
     "recording.changed",
@@ -268,8 +256,6 @@ pub const SUPPORTED_PUSH_EVENTS: [&str; 20] = [
     "mic.testLevel",
     "voice.enrollState",
     "onboarding.changed",
-    "appleNotes.changed",
-    "localSync.changed",
     "commands.pairing",
     "captions.changed",
     "interpret.changed",
@@ -466,7 +452,7 @@ pub async fn dispatch_bridge_rpc(
         | "memo.record"
         | "memo.stop" => bridge_home::handle(state, surface, method, params).await,
 
-        // --- Settings / Mic / MCP / Backup / Support / Diagnostics / Account / Auth / Onboarding / Privacy / Insights / AppleNotes ---
+        // --- Settings / Mic / MCP / Backup / Support / Diagnostics / Account / Auth / Onboarding / Privacy / Insights ---
         "settings.get"
         | "settings.set"
         | "settings.full"
@@ -477,18 +463,6 @@ pub async fn dispatch_bridge_rpc(
         | "mcp.check"
         | "mcp.register"
         | "mcp.openClient"
-        | "appleNotes.status"
-        | "appleNotes.configure"
-        | "appleNotes.syncAll"
-        | "appleNotes.syncMeeting"
-        | "appleNotes.openNote"
-        | "appleNotes.openFolder"
-        | "appleNotes.openPrivacy"
-        | "localSync.status"
-        | "localSync.setEnabled"
-        | "localSync.startPairing"
-        | "localSync.cancelPairing"
-        | "localSync.unpairDevice"
         | "backup.exportLocal"
         | "backup.importLocal"
         | "support.submit"

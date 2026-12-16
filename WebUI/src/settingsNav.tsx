@@ -282,8 +282,6 @@ export const SETTINGS_SECTIONS: SettingsSectionEntry[] = [
   adv("meetings", "Modelos de pergunta", "perguntar receitas modelos", "sec-ask-templates"),
   adv("meetings", "Identificação de voz e participantes", "identificação de voz quem fala cadastrar vozes aprendidas impressões de voz", "sec-voice-id-speaker-learning"),
   adv("meetings", "Webhooks após a reunião", "webhook url segredo envios", "sec-post-meeting-webhooks"),
-  { ...adv("meetings", "Backup no Apple Notes", "apple notes sincronizar backup", "sec-apple-notes-backup"), macOnly: true },
-  { ...adv("meetings", "Sincronização com o iPhone (offline)", "iphone sincronizar parear offline local", "sec-iphone-sync-offline"), macOnly: true },
   // Indicator
   sec("live", "Serviços e chaves", "soniox elevenlabs chave api custo preço nuvem conta créditos", "sec-live-services"),
   sec("live", "Legendas ao vivo", "legendas tradução traduzir soniox barra rascunho tamanho da letra", "sec-captions"),

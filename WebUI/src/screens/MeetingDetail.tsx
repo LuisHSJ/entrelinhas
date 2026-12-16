@@ -15,7 +15,7 @@ import {
   type SpeakerVoiceStatus,
   type TagSummary,
 } from "../bridge";
-import { AIActivityBanner, AIStatusPill, useAIStatus } from "../components/AIStatusPill";
+import { AIActivityBanner, AIStatusPill, forgetActivityTimer, useAIStatus } from "../components/AIStatusPill";
 import { AskTemplatesManager } from "../components/AskTemplatesManager";
 import { Icons } from "../components/Icons";
 import { notify, reportError } from "../components/AppErrors";
@@ -438,7 +438,6 @@ export function MeetingDetailScreen({
   const [jumpTo, setJumpTo] = useState<number | null>(null);
   const [flash, setFlash] = useState<number | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
-  const [notesBusy, setNotesBusy] = useState(false);
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [editingNotes, setEditingNotes] = useState(false);
@@ -495,6 +494,10 @@ export function MeetingDetailScreen({
   const live = meetings?.data?.live ?? null;
   const isLiveRecording = Boolean(live && (live.phase === "recording" || live.phase === "starting") && live.meetingId === id);
   const isLiveProcessing = Boolean(live?.phase === "processing" && (!live.meetingId || live.meetingId === id));
+  const notesActive = m?.id === id ? Boolean(isLiveProcessing || m.isEnhancingNotes || regenerating) : null;
+  useEffect(() => {
+    if (notesActive === false) forgetActivityTimer(`notes:${id}`);
+  }, [id, notesActive]);
   const [liveMarked, setLiveMarked] = useState(false);
   useEffect(() => {
     if (!liveMarked) return;
@@ -539,7 +542,7 @@ export function MeetingDetailScreen({
     if (scroller.current) scroller.current.scrollTop = 0;
     void load();
     const unsub = onPush((e) => {
-      if (e.name === "feed.changed" || e.name === "appleNotes.changed" || e.name === "meeting.changed") {
+      if (e.name === "feed.changed" || e.name === "meeting.changed") {
         void load();
       }
       if (e.name === "meeting.changed") {
@@ -932,29 +935,6 @@ export function MeetingDetailScreen({
     }
   };
 
-  const handleAppleNotes = async () => {
-    if (!m || notesBusy) return;
-    setNotesBusy(true);
-    setError(null);
-    try {
-      if (m.appleNotesSynced) {
-        await call("appleNotes.openNote", { id });
-      } else {
-        const res = await call("appleNotes.syncMeeting", { id });
-        if (!res.ok) {
-          setError(res.error ?? "Não foi possível fazer backup desta reunião no Apple Notes.");
-          return;
-        }
-        setM((prev) => (prev ? { ...prev, appleNotesSynced: true } : prev));
-        setCopied("appleNotes");
-      }
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setNotesBusy(false);
-    }
-  };
-
   if (error && !m) {
     return (
       <section className="md-shell">
@@ -1043,25 +1023,14 @@ export function MeetingDetailScreen({
     { type: "item", label: "Imprimir…", onSelect: () => run(printMeeting()) },
   ];
 
-  const fallbackMoreEntries: MenuEntry[] = m ? [
-    ...(m.transcript
-      ? [{
-          type: "item" as const,
-          label: `Mostrar no ${fileManagerName()}`,
-          icon: <Icons.folder />,
-          onSelect: () => run(call("meetings.revealFile", { id })),
-        }]
-      : []),
-    ...(!isWindowsPlatform()
-      ? [{
-          type: "item" as const,
-          label: copied === "appleNotes" ? "Backup feito no Apple Notes" : m.appleNotesSynced ? "Abrir no Apple Notes" : "Fazer backup no Apple Notes",
-          icon: copied === "appleNotes" ? <Icons.check /> : <Icons.note />,
-          disabled: notesBusy,
-          onSelect: () => { void handleAppleNotes(); },
-        }]
-      : []),
-  ] : [];
+  const fallbackMoreEntries: MenuEntry[] = m?.transcript
+    ? [{
+        type: "item",
+        label: `Mostrar no ${fileManagerName()}`,
+        icon: <Icons.folder />,
+        onSelect: () => { void run(call("meetings.revealFile", { id })); },
+      }]
+    : [];
 
   const regenMenuEntries: MenuEntry[] = [
     { type: "label", label: "Modelo de ata" },
@@ -1440,6 +1409,7 @@ export function MeetingDetailScreen({
                   engineLabel={isLiveProcessing ? (live?.aiEngineLabel ?? aiStatus?.resolvedMeetings?.label) : aiStatus?.resolvedMeetings?.label}
                   engineId={isLiveProcessing ? (live?.aiEngineId ?? aiStatus?.resolvedMeetings?.engineId) : aiStatus?.resolvedMeetings?.engineId}
                   phases={isLiveProcessing && live?.processing?.length ? live.processing : undefined}
+                  timerKey={`notes:${id}`}
                   fallbackWarning={null}
                   onSwitchEngine={onOpenAISettings}
                 />
@@ -1644,12 +1614,6 @@ export function MeetingDetailScreen({
                     item={item}
                     folders={folders}
                     showTags={meetingTagsEnabled}
-                    appleNotes={!isWindowsPlatform() ? {
-                      synced: Boolean(m.appleNotesSynced),
-                      copied: copied === "appleNotes",
-                      busy: notesBusy,
-                      onSelect: () => { void handleAppleNotes(); },
-                    } : undefined}
                     onNewFolder={() => onNewFolder(item)}
                     onEditTags={() => onEditTags(item)}
                     onAutoTag={() => void autoTag()}

@@ -127,7 +127,6 @@ function makeDetail(over: Partial<MeetingDetail> = {}): MeetingDetail {
     ],
     voiceIdEnabled: true,
     meetingTagsEnabled: false,
-    appleNotesSynced: false,
     enhancedNotesEngine: "Claude Code (Subscription)",
     isEnhancingNotes: false,
     canContinue: true,
@@ -199,8 +198,6 @@ describe("MeetingDetail redesign", () => {
                 };
                 return JSON.stringify(answer);
               }
-              case "appleNotes.syncMeeting":
-                return JSON.stringify({ ok: true });
               default:
                 return JSON.stringify({ ok: true });
             }
@@ -502,7 +499,7 @@ describe("MeetingDetail redesign", () => {
     localStorage.removeItem("entrelinhas.meeting.transcriptSide");
   });
 
-  it("renders calm ghost Continue button (no red dot) and moves Apple Notes into the ⋯ menu", async () => {
+  it("renders calm ghost Continue button (no red dot) and the ⋯ menu", async () => {
     const item = makeFeedItem();
     const onDelete = vi.fn();
 
@@ -528,25 +525,21 @@ describe("MeetingDetail redesign", () => {
     expect(continueBtn?.classList.contains("g")).toBe(true);
     expect(continueBtn?.querySelector(".mp-dot")).toBeNull();
 
-    // Apple Notes should NOT be a standalone top-bar icon button
-    expect(host.querySelector('.md-acts button.md-ia[aria-label*="Apple Notes"]')).toBeNull();
-
-    // Verify Apple Notes and monochrome icons exist in the ⋯ MenuSpec (and open the menu)
+    // The ⋯ MenuSpec keeps the meeting actions (and open the menu)
     const spec = buildItemMenuSpec(item, [], {
       showTags: false,
-      appleNotes: { synced: false, onSelect: () => {} },
       onNewFolder: () => {},
       onEditTags: () => {},
       onDelete,
     });
-    expect(spec.entries.some((e) => e.type === "item" && e.label === "Fazer backup no Apple Notes")).toBe(true);
+    expect(spec.entries.some((e) => e.type === "item" && e.label === "Excluir reunião…")).toBe(true);
     expect(spec.entries.some((e) => e.type === "item" && e.label === "Etiquetas…")).toBe(false);
 
     const moreTrigger = host.querySelector<HTMLButtonElement>('.md-acts button[aria-label="Organizar"]');
     expect(moreTrigger).not.toBeNull();
     await act(async () => { moreTrigger!.click(); });
     await flush();
-    expect(document.body.textContent).toContain("Fazer backup no Apple Notes");
+    expect(document.body.textContent).toContain("Excluir reunião…");
   });
 
   it("renders minified 40px Floating Pill dock, supports / Prompts, and unfolds replies on click/hover/focus", async () => {

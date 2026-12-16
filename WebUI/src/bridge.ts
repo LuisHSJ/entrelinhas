@@ -1126,65 +1126,9 @@ export interface MeetingDetail {
   speakerStatuses?: SpeakerVoiceStatus[];
   voiceIdEnabled?: boolean;
   meetingTagsEnabled?: boolean;
-  appleNotesSynced?: boolean;
   enhancedNotesEngine?: string | null;
   isEnhancingNotes?: boolean;
   canContinue?: boolean;
-}
-
-export interface AppleNotesStatus {
-  enabled: boolean;
-  folderName: string;
-  accountName: string;
-  includeTranscript: boolean;
-  availableAccounts: string[];
-  permissionStatus: "authorized" | "notDetermined" | "denied" | "notesNotRunning";
-  isSyncing: boolean;
-  progressCompleted: number;
-  progressTotal: number;
-  syncedCount: number;
-  totalCount: number;
-  lastSyncedAt: string | null;
-  lastSummary: string | null;
-  lastError: string | null;
-}
-
-export interface AppleNotesMeetingSyncResult {
-  ok: boolean;
-  synced: boolean;
-  skipped: boolean;
-  action: string | null;
-  error: string | null;
-}
-
-export interface LocalSyncPairedDevice {
-  deviceId: string;
-  deviceName: string;
-  pairedAt: string;
-  lastSyncedAt?: string | null;
-}
-
-export interface LocalSyncPairingSession {
-  payloadUri: string;
-  qrDataUrl?: string | null;
-  expiresAt: string;
-  serviceName: string;
-  directHost?: string | null;
-  directPort?: number | null;
-}
-
-export interface LocalSyncStatus {
-  enabled: boolean;
-  isRunning: boolean;
-  serviceName?: string | null;
-  listeningPort?: number | null;
-  pairedDevices: LocalSyncPairedDevice[];
-  activePairing?: LocalSyncPairingSession | null;
-  lastSyncedAt?: string | null;
-  lastSummary?: string | null;
-  lastError?: string | null;
-  pendingTranscriptions: number;
-  isTranscribingMobileAudio: boolean;
 }
 
 export interface CalendarState {
@@ -1302,18 +1246,6 @@ interface Methods {
   "commands.pairing.start": { params: { preset: CommandWebhookPreset; launchApp?: boolean }; result: CommandPairingStartResult };
   "commands.pairing.pending": { params: undefined; result: { pending: CommandPairingPayload | null; error?: string | null } };
   "commands.pairing.cancel": { params: { sessionId?: string }; result: { ok: boolean } };
-  "appleNotes.status": { params: undefined; result: AppleNotesStatus };
-  "appleNotes.configure": { params: { enabled?: boolean; folderName?: string; accountName?: string; includeTranscript?: boolean }; result: AppleNotesStatus };
-  "appleNotes.syncAll": { params: { force?: boolean } | undefined; result: AppleNotesStatus };
-  "appleNotes.syncMeeting": { params: { id: string; force?: boolean }; result: AppleNotesMeetingSyncResult };
-  "appleNotes.openNote": { params: { id: string }; result: { ok: boolean } };
-  "appleNotes.openFolder": { params: undefined; result: { ok: boolean } };
-  "appleNotes.openPrivacy": { params: undefined; result: { ok: boolean } };
-  "localSync.status": { params: undefined; result: LocalSyncStatus };
-  "localSync.setEnabled": { params: { enabled: boolean }; result: LocalSyncStatus };
-  "localSync.startPairing": { params: undefined; result: LocalSyncStatus };
-  "localSync.cancelPairing": { params: undefined; result: LocalSyncStatus };
-  "localSync.unpairDevice": { params: { deviceId: string }; result: LocalSyncStatus };
   "dictionary.list": { params: undefined; result: DictionaryEntry[] };
   "dictionary.add": { params: { spoken?: string; written: string }; result: DictionaryEntry[] };
   "dictionary.delete": { params: { id: string }; result: DictionaryEntry[] };
@@ -1518,8 +1450,6 @@ export type PushEvent =
   | { name: "mic.testLevel"; payload: { level: number; status: string } }
   | { name: "voice.enrollState"; payload: VoiceProfileStatus }
   | { name: "onboarding.changed"; payload: OnboardingSnapshot }
-  | { name: "appleNotes.changed"; payload: AppleNotesStatus }
-  | { name: "localSync.changed"; payload: LocalSyncStatus }
   | { name: "commands.pairing"; payload: CommandPairingPayload | null };
 
 export type CompanionMode = "dock" | "dock-open" | "detect" | "panel";
@@ -1603,18 +1533,6 @@ export const BRIDGE_METHODS = [
   "commands.pairing.start",
   "commands.pairing.pending",
   "commands.pairing.cancel",
-  "appleNotes.status",
-  "appleNotes.configure",
-  "appleNotes.syncAll",
-  "appleNotes.syncMeeting",
-  "appleNotes.openNote",
-  "appleNotes.openFolder",
-  "appleNotes.openPrivacy",
-  "localSync.status",
-  "localSync.setEnabled",
-  "localSync.startPairing",
-  "localSync.cancelPairing",
-  "localSync.unpairDevice",
   "dictionary.list",
   "dictionary.add",
   "dictionary.delete",
@@ -1831,8 +1749,6 @@ export const PUSH_EVENTS = [
   "mic.testLevel",
   "voice.enrollState",
   "onboarding.changed",
-  "appleNotes.changed",
-  "localSync.changed",
   "commands.pairing",
   "captions.changed",
   "interpret.changed",

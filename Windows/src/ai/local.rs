@@ -242,7 +242,7 @@ fn list_devices(exe: &Path) -> Option<String> {
 /// Where llama.cpp's server is: `llama\` next to the app, or `ENTRELINHAS_LLAMA_DIR`.
 pub fn server_exe() -> Option<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(dir) = std::env::var_os("ENTRELINHAS_LLAMA_DIR") {
+    if let Some(dir) = crate::paths::dev_env("ENTRELINHAS_LLAMA_DIR") {
         dirs.push(PathBuf::from(dir));
     }
     if let Some(exe_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {

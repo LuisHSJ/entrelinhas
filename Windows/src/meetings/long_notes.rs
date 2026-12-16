@@ -375,6 +375,28 @@ pub fn drop_unsupported(md: &str, spoken: &[f64]) -> (String, usize) {
     (out.join("\n"), dropped)
 }
 
+/// The meeting's short summary, made from the first line of its notes: whole when it fits, else
+/// cut where a sentence ends (or between words) with "…", never in the middle of a word.
+pub fn short_summary(line: &str) -> String {
+    const MAX: usize = 280;
+    let line = line.trim();
+    if line.chars().count() <= MAX {
+        return line.to_string();
+    }
+    let head: String = line.chars().take(MAX).collect();
+    let sentence_end = head
+        .char_indices()
+        .filter(|&(i, c)| matches!(c, '.' | '!' | '?') && head[i + c.len_utf8()..].starts_with(' '))
+        .map(|(i, c)| i + c.len_utf8())
+        .last()
+        .filter(|&end| head[..end].chars().count() >= MAX / 3);
+    if let Some(end) = sentence_end {
+        return head[..end].to_string();
+    }
+    let cut = head.rfind(' ').unwrap_or(head.len());
+    format!("{}…", head[..cut].trim_end_matches([',', ';', ':', ' ']))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,5 +542,21 @@ mod tests {
         let (out, dropped) = drop_unsupported(md, &spoken);
         assert_eq!(dropped, 2);
         assert_eq!(out, "Resumo [99:00] fica (não é um ponto).\n\n## Pontos\n- real [1:05]\n- meio certo [45:00, 5:00]\n- sem citação\n\n## Tarefas");
+    }
+
+    #[test]
+    fn short_summary_never_cuts_a_word() {
+        let short = "Reunião curta sobre o orçamento.";
+        assert_eq!(short_summary(short), short);
+
+        let long = format!("{} Segunda frase que passa do limite e continua por bastante tempo {}", "a".repeat(150) + ".", "palavra ".repeat(30));
+        assert_eq!(short_summary(&long), "a".repeat(150) + ".");
+
+        let one = format!("Debate sobre eventos online e presenciais {}", "com muitos participantes ".repeat(20));
+        let got = short_summary(&one);
+        assert!(got.ends_with('…'));
+        assert!(got.chars().count() <= 281);
+        assert!(one.starts_with(got.trim_end_matches('…')));
+        assert!(one[got.trim_end_matches('…').len()..].starts_with(' '));
     }
 }

@@ -11,9 +11,6 @@ import type {
   AIStatus,
   AITestResult,
   AIUpdate,
-  AppleNotesMeetingSyncResult,
-  AppleNotesStatus,
-  LocalSyncStatus,
   AskAnswer,
   AskRecipe,
   CalendarState,
@@ -1884,38 +1881,6 @@ let mockExcluded: PrivacyExcludedApps = {
   runningApps: [{ bundleId: "com.tinyspeck.slackmacgap", name: "Slack" }],
 };
 
-let mockLocalSync: LocalSyncStatus = {
-  enabled: true,
-  isRunning: true,
-  serviceName: "Entrelinhas Mac (mac-dev-)",
-  listeningPort: 51234,
-  pairedDevices: [],
-  activePairing: null,
-  lastSyncedAt: null,
-  lastSummary: null,
-  lastError: null,
-  pendingTranscriptions: 0,
-  isTranscribingMobileAudio: false,
-};
-
-let mockAppleNotes: AppleNotesStatus = {
-  enabled: false,
-  folderName: "Entrelinhas Meetings",
-  accountName: "",
-  includeTranscript: true,
-  availableAccounts: ["iCloud", "On My Mac"],
-  permissionStatus: "authorized",
-  isSyncing: false,
-  progressCompleted: 0,
-  progressTotal: 0,
-  syncedCount: 0,
-  totalCount: MOCK_SNAPSHOT.counts.meeting,
-  lastSyncedAt: null,
-  lastSummary: null,
-  lastError: null,
-};
-const mockAppleNotesSyncedIds = new Set<string>();
-
 let mockVoiceStatus: VoiceProfileStatus = {
   hasVoiceProfile: false,
   isRecording: false,
@@ -2994,100 +2959,6 @@ export async function mock(method: string, params: unknown): Promise<unknown> {
         itemId: entryId,
       } satisfies ClientLaunchResult;
     }
-    case "appleNotes.status":
-      return mockAppleNotes;
-    case "appleNotes.configure": {
-      const p = (params ?? {}) as { enabled?: boolean; folderName?: string; accountName?: string; includeTranscript?: boolean };
-      const wasEnabled = mockAppleNotes.enabled;
-      mockAppleNotes = {
-        ...mockAppleNotes,
-        enabled: p.enabled ?? mockAppleNotes.enabled,
-        folderName: p.folderName?.trim() || mockAppleNotes.folderName,
-        accountName: p.accountName ?? mockAppleNotes.accountName,
-        includeTranscript: p.includeTranscript ?? mockAppleNotes.includeTranscript,
-      };
-      if (mockAppleNotes.enabled && !wasEnabled) {
-        mockAppleNotes = {
-          ...mockAppleNotes,
-          syncedCount: mockAppleNotes.totalCount,
-          lastSyncedAt: new Date().toISOString(),
-          lastSummary: `Synced ${mockAppleNotes.totalCount} meetings`,
-          lastError: null,
-        };
-      }
-      queueMicrotask(() => window.__resonantPush?.("appleNotes.changed", mockAppleNotes));
-      return mockAppleNotes;
-    }
-    case "appleNotes.syncAll": {
-      mockAppleNotes = { ...mockAppleNotes, isSyncing: true, progressCompleted: 0, progressTotal: mockAppleNotes.totalCount, lastError: null };
-      window.__resonantPush?.("appleNotes.changed", mockAppleNotes);
-      await new Promise((r) => setTimeout(r, 250));
-      mockAppleNotes = {
-        ...mockAppleNotes,
-        isSyncing: false,
-        progressCompleted: mockAppleNotes.totalCount,
-        syncedCount: mockAppleNotes.totalCount,
-        lastSyncedAt: new Date().toISOString(),
-        lastSummary: `All ${mockAppleNotes.totalCount} meetings up to date`,
-      };
-      queueMicrotask(() => window.__resonantPush?.("appleNotes.changed", mockAppleNotes));
-      return mockAppleNotes;
-    }
-    case "appleNotes.syncMeeting": {
-      const p = params as { id: string };
-      const already = mockAppleNotesSyncedIds.has(p.id);
-      mockAppleNotesSyncedIds.add(p.id);
-      return { ok: true, synced: true, skipped: already, action: already ? null : "created", error: null } satisfies AppleNotesMeetingSyncResult;
-    }
-    case "appleNotes.openNote":
-    case "appleNotes.openFolder":
-    case "appleNotes.openPrivacy":
-      return { ok: true };
-    case "localSync.status":
-      return mockLocalSync;
-    case "localSync.setEnabled": {
-      const p = params as { enabled: boolean };
-      mockLocalSync = {
-        ...mockLocalSync,
-        enabled: Boolean(p?.enabled),
-        isRunning: Boolean(p?.enabled),
-        activePairing: p?.enabled ? mockLocalSync.activePairing : null,
-      };
-      queueMicrotask(() => window.__resonantPush?.("localSync.changed", mockLocalSync));
-      return mockLocalSync;
-    }
-    case "localSync.startPairing": {
-      const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-      mockLocalSync = {
-        ...mockLocalSync,
-        enabled: true,
-        isRunning: true,
-        activePairing: {
-          payloadUri: `resonant-sync://pair?v=1&id=mac-dev-01&name=Entrelinhas+Mac&pk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D&tok=demo-token&exp=${Math.floor(Date.now() / 1000) + 300}&svc=Entrelinhas+Mac&host=127.0.0.1&port=51234`,
-          qrDataUrl: null,
-          expiresAt,
-          serviceName: "Entrelinhas Mac (mac-dev-)",
-          directHost: "127.0.0.1",
-          directPort: 51234,
-        },
-      };
-      queueMicrotask(() => window.__resonantPush?.("localSync.changed", mockLocalSync));
-      return mockLocalSync;
-    }
-    case "localSync.cancelPairing": {
-      mockLocalSync = { ...mockLocalSync, activePairing: null };
-      queueMicrotask(() => window.__resonantPush?.("localSync.changed", mockLocalSync));
-      return mockLocalSync;
-    }
-    case "localSync.unpairDevice": {
-      const p = params as { deviceId: string };
-      mockLocalSync = {
-        ...mockLocalSync,
-        pairedDevices: mockLocalSync.pairedDevices.filter((d) => d.deviceId !== p?.deviceId),
-      };
-      queueMicrotask(() => window.__resonantPush?.("localSync.changed", mockLocalSync));
-      return mockLocalSync;
-    }
     case "settings.full":
       return mockFullSettings;
     case "settings.update": {
@@ -3773,7 +3644,6 @@ function mockMeetingDetail(id: string): MeetingDetail {
     ],
     voiceIdEnabled: mockFullSettings.meetingVoiceprintLearningEnabled !== false,
     meetingTagsEnabled: Boolean(mockFullSettings.labsMeetingTagsEnabled),
-    appleNotesSynced: mockAppleNotesSyncedIds.has(id) || mockAppleNotes.enabled,
     enhancedNotesEngine: mockEnhancedEngineByMeeting[id] ?? mockResolve("meetings").label,
     isEnhancingNotes: false,
     canContinue: true,
