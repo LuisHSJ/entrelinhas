@@ -314,10 +314,26 @@ pub struct TrayController {
     icon_meeting: Icon,
     ids: MenuIds,
     last_ctx: TrayMenuContext,
+    icon_events: std::sync::mpsc::Receiver<TrayIconEvent>,
+    menu_events: std::sync::mpsc::Receiver<MenuEvent>,
 }
 
 impl TrayController {
-    pub fn new() -> anyhow::Result<Self> {
+    /// `wake` is called on every click on the icon or its menu, so the app's loop handles it at
+    /// once (it used to look for clicks every 50 ms, which kept it awake all the time).
+    pub fn new(wake: impl Fn() + Send + Sync + 'static) -> anyhow::Result<Self> {
+        let wake = std::sync::Arc::new(wake);
+        let (icon_tx, icon_events) = std::sync::mpsc::channel();
+        let (menu_tx, menu_events) = std::sync::mpsc::channel();
+        let w = wake.clone();
+        TrayIconEvent::set_event_handler(Some(move |ev| {
+            let _ = icon_tx.send(ev);
+            w();
+        }));
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |ev: MenuEvent| {
+            let _ = menu_tx.send(ev);
+            wake();
+        })));
         let icon_idle = decode_tray_icon(TRAY_IDLE_PNG)?;
         let icon_recording = decode_tray_icon(TRAY_RECORDING_PNG)?;
         let icon_meeting = decode_tray_icon(TRAY_MEETING_PNG)?;
@@ -339,6 +355,8 @@ impl TrayController {
             icon_meeting,
             ids,
             last_ctx: ctx,
+            icon_events,
+            menu_events,
         })
     }
 
@@ -365,7 +383,7 @@ impl TrayController {
 
     pub fn poll_actions(&self) -> Vec<TrayAction> {
         let mut actions = Vec::new();
-        while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
+        while let Ok(ev) = self.icon_events.try_recv() {
             if matches!(
                 ev,
                 TrayIconEvent::Click {
@@ -377,7 +395,7 @@ impl TrayController {
                 actions.push(TrayAction::OpenMain);
             }
         }
-        while let Ok(ev) = MenuEvent::receiver().try_recv() {
+        while let Ok(ev) = self.menu_events.try_recv() {
             if ev.id == self.ids.open {
                 actions.push(TrayAction::OpenMain);
             } else if ev.id == self.ids.dictate {

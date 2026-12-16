@@ -648,10 +648,15 @@ export function MeetingDetailScreen({
     try { localStorage.setItem(SIDE_OPEN_KEY, open ? "1" : "0"); } catch { /* private mode: not remembered */ }
   };
   const q = query.trim().toLowerCase();
-  const shownTurns = q
-    ? turns.filter((t) => t.text.toLowerCase().includes(q) || t.speaker.toLowerCase().includes(q) || (t.translation ?? "").toLowerCase().includes(q))
-    : turns;
+  const shownTurns = useMemo(
+    () => (q
+      ? turns.filter((t) => t.text.toLowerCase().includes(q) || t.speaker.toLowerCase().includes(q) || (t.translation ?? "").toLowerCase().includes(q))
+      : turns),
+    [turns, q],
+  );
   const speakers = useMemo(() => [...new Set(turns.map((t) => t.speaker).filter(Boolean))], [turns]);
+  // Looked up once per turn: an hour of meeting is hundreds of turns.
+  const speakerIndex = useMemo(() => new Map(speakers.map((sp, i) => [sp, i])), [speakers]);
   const speakerChips = useMemo(() => {
     const seen = new Map<string, string>();
     const aliases = m?.speakerAliases ?? {};
@@ -666,6 +671,11 @@ export function MeetingDetailScreen({
     }
     return [...seen.entries()].map(([key, label]) => ({ key, label }));
   }, [turns, m?.speakerAliases]);
+  const chipKeyByLabel = useMemo(() => {
+    const byLabel = new Map<string, string>();
+    for (const ch of speakerChips) if (!byLabel.has(ch.label)) byLabel.set(ch.label, ch.key);
+    return byLabel;
+  }, [speakerChips]);
 
   const people = useMemo(
     () => (m ? (m.people.length ? m.people : m.organizer ? [{ name: m.organizer, email: null }] : []) : []),
@@ -1291,7 +1301,7 @@ export function MeetingDetailScreen({
         {shownTurns.map((t, i) => {
           const same = !q && i > 0 && shownTurns[i - 1]!.speaker === t.speaker;
           const resolvedKey = t.speakerKey
-            ?? speakerChips.find((ch) => ch.label === t.speaker)?.key
+            ?? chipKeyByLabel.get(t.speaker)
             ?? null;
           const spItem = resolvedKey ? speakerByKey.get(resolvedKey) : undefined;
           return (
@@ -1305,7 +1315,7 @@ export function MeetingDetailScreen({
               data-turn-time={t.time ?? ""}
               data-turn-speaker={t.speaker}
               className={"md-turn" + (t.speaker === "You" || t.speaker === "Me" || t.speaker === "Você" || t.speaker === "Eu" ? " me" : "") + (same ? " cont" : "") + (flash === i && !q ? " flash" : "")}
-              data-speaker={speakers.indexOf(t.speaker) % 6}
+              data-speaker={(speakerIndex.get(t.speaker) ?? -1) % 6}
             >
               {m.hasAudio && t.time && turnSeconds(t.time) != null ? (
                 <button

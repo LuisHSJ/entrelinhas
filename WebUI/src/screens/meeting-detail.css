@@ -236,7 +236,8 @@ button.md-stamp:hover { color: var(--ink); background: var(--bg-3); box-shadow: 
 .md-turn { display: grid; grid-template-columns: 44px 96px minmax(0, 1fr); column-gap: var(--s-4); align-items: baseline; padding: var(--s-2) var(--s-2) var(--s-1); margin-top: var(--s-1); border-radius: var(--r-sm); transition: background-color .6s ease; }
 .md-turn.cont { padding-top: var(--s-h); margin-top: 0; }
 /* "Copiar fala": shown on the line under the pointer or with focus (also in the right-click menu). */
-.md-turn { position: relative; }
+/* A long meeting has hundreds of turns: the ones off screen are laid out only when scrolled to. */
+.md-turn { position: relative; content-visibility: auto; contain-intrinsic-size: auto 64px; }
 .md-turn-copy { position: absolute; top: 2px; right: 2px; opacity: 0; transition: opacity .12s ease; }
 .md-turn:hover .md-turn-copy, .md-turn:focus-within .md-turn-copy { opacity: 1; }
 .md-turn p { padding-right: 28px; }

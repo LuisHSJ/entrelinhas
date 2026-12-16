@@ -2668,16 +2668,8 @@ impl AppState {
             })
             .unwrap_or_default();
 
-        let dictations = self.store.list_dictations(None).unwrap_or_default();
-        let memos = self.store.list_memos(None).unwrap_or_default();
-        let total_words: u64 = dictations
-            .iter()
-            .map(|d| d.word_count.max(0) as u64)
-            .sum::<u64>()
-            + memos
-                .iter()
-                .map(|m| m.word_count.max(0) as u64)
-                .sum::<u64>();
+        // Added up by the database: this runs at every focus of the window.
+        let total_words: u64 = self.store.total_word_count().unwrap_or_default();
 
         let (local_api_port, local_api_running) = match self.local_api.lock() {
             Ok(g) => match &*g {
@@ -3526,6 +3518,26 @@ impl AppState {
             }
         };
         self.finish_spawn_preload_plan(id, source, plan);
+    }
+
+    /// The speech model leaves memory while the built-in AI runs (the 12B needs it: on a PC with
+    /// 16 GB, both and a long meeting did not fit) and comes back when the AI stops.
+    pub fn share_memory_with_local_ai(self: &Arc<Self>) {
+        let (before, after) = (Arc::downgrade(self), Arc::downgrade(self));
+        crate::ai::local::set_hooks(crate::ai::local::ServerHooks {
+            before_start: Box::new(move || {
+                if let Some(state) = before.upgrade() {
+                    let _turn = state.stt_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    state.stt.unload();
+                    info!("speech model unloaded while the local AI runs");
+                }
+            }),
+            after_stop: Box::new(move || {
+                if let Some(state) = after.upgrade() {
+                    state.preload_active_model_on_launch();
+                }
+            }),
+        });
     }
 
     pub fn preload_active_model_on_launch(self: &Arc<Self>) {
@@ -6004,12 +6016,13 @@ impl AppState {
 
     /// The voices the diarizer hears in `samples` (`(voice, start, end)`, seconds), or None
     /// without its model, with too little audio, or when it fails.
-    fn hear_voices(&self, samples: &[f32]) -> Option<Vec<(usize, f64, f64)>> {
+    /// Who spoke when, told by voice. Takes the audio: the diarizer keeps its own copy of it.
+    fn hear_voices(&self, samples: Vec<f32>) -> Option<Vec<(usize, f64, f64)>> {
         if !self.diarizer.is_model_available() || samples.len() < 16_000 * 2 {
             return None;
         }
         let started = Instant::now();
-        let out = self.diarizer.diarize_samples(samples, parakeet_rs::sortformer::StreamingProfile::offline());
+        let out = self.diarizer.diarize_owned(samples, parakeet_rs::sortformer::StreamingProfile::offline());
         self.diarizer.unload();
         match out {
             Ok(d) if !d.turns.is_empty() => {
@@ -6319,16 +6332,22 @@ impl AppState {
 
         // Each side alone (mic, call), when there was a call: from the capture, or on a retry
         // from the saved stereo recording.
-        let (mixed, tracks, duration_secs, wav_path_opt) = if let Some(pre_mixed) = job.retry_mixed.take() {
+        let (mut mixed, tracks, duration_secs, wav_path_opt) = if let Some(pre_mixed) = job.retry_mixed.take() {
             let wav = job.retry_wav.take();
             let tracks = if room_mode { None } else { wav.as_deref().and_then(read_stereo_tracks) };
             // A capture that could not be closed left nothing in memory: the recording written
             // to disk as the meeting went has it.
-            let (pre_mixed, secs) = match (pre_mixed.is_empty(), wav.as_deref()) {
+            // With each side read, the mix is not needed (the sides are transcribed).
+            let (pre_mixed, secs) = match (pre_mixed.is_empty() && tracks.is_none(), wav.as_deref()) {
                 (true, Some(path)) => match crate::importers::decode_wav(path) {
                     Ok(d) => {
                         let secs = d.duration_seconds.max(job.fallback_secs);
-                        (crate::importers::resample_mono(&d.samples_mono, d.sample_rate, 16_000), secs)
+                        let mono = if d.sample_rate == 16_000 {
+                            d.samples_mono
+                        } else {
+                            crate::importers::resample_mono(&d.samples_mono, d.sample_rate, 16_000)
+                        };
+                        (mono, secs)
                     }
                     Err(err) => {
                         warn!(error = %err, "meeting retry: could not read the recording back");
@@ -6410,6 +6429,10 @@ impl AppState {
         let mut word_count: i64 = 0;
         let mut used_diarizer = false;
         let mut transcription_ms: u64 = 0;
+        // The recording is on disk: a retry reads the audio back from it, so none of it is kept
+        // in memory past its use (two hours of a call were ~1 GB here, with the local AI to come).
+        let audio_on_disk = wav_path_opt.as_deref().is_some_and(crate::meetings::scratch::wav_has_audio);
+        let for_voices = |mixed: &mut Vec<f32>| if audio_on_disk { std::mem::take(mixed) } else { mixed.clone() };
 
         // Heard live by Soniox: that is the transcript, unless a stream broke for good.
         let live_lines = job
@@ -6426,8 +6449,8 @@ impl AppState {
             }
             self.push("meeting.changed", Value::Null);
             let voices = match &tracks {
-                Some((_, call)) => self.hear_voices(&i16_to_f32(call)),
-                None if room_mode => self.hear_voices(&mixed),
+                Some((_, call)) => self.hear_voices(i16_to_f32(call)),
+                None if room_mode => self.hear_voices(for_voices(&mut mixed)),
                 None => None,
             };
             used_diarizer = voices.is_some();
@@ -6441,7 +6464,7 @@ impl AppState {
                 transcript_lines.push(MeetingTranscriptLine { text: clean, ..line });
             }
             info!(lines = transcript_lines.len(), voices = used_diarizer, "meeting: transcript heard live by Soniox");
-        } else if !mixed.is_empty() {
+        } else if !mixed.is_empty() || tracks.is_some() {
             if let Ok(mut m) = self.meeting.lock() {
                 m.set_processing_stage(1);
             }
@@ -6487,17 +6510,19 @@ impl AppState {
             let tx_started = Instant::now();
             // Each side alone when there was a call: the mic is me (its echo of the call
             // dropped), the call is told apart by voice.
+            // One side at a time, each made f32 only while it is heard.
             let stt_res = match &tracks {
-                Some((mic, call)) => self
-                    .transcribe_meeting_chunked(&model_id, &i16_to_f32(mic))
-                    .and_then(|mine| {
-                        let theirs = self.transcribe_meeting_chunked(&model_id, &i16_to_f32(call))?;
+                Some((mic, call)) => {
+                    let mine = { let side = i16_to_f32(mic); self.transcribe_meeting_chunked(&model_id, &side) };
+                    mine.and_then(|mine| {
+                        let theirs = { let side = i16_to_f32(call); self.transcribe_meeting_chunked(&model_id, &side)? };
                         let mut lines = lines_from_tokens(Side::Mic, &mine.tokens);
                         lines.extend(lines_from_tokens(Side::Call, &theirs.tokens));
                         let mut lines = drop_echo(lines);
                         lines.sort_by(|a, b| a.start.total_cmp(&b.start));
                         Ok(lines)
-                    }),
+                    })
+                }
                 None => self
                     .transcribe_meeting_chunked(&model_id, &mixed)
                     .map(|out| lines_from_tokens(voice_side, &out.tokens)),
@@ -6509,8 +6534,8 @@ impl AppState {
                         None
                     } else {
                         match &tracks {
-                            Some((_, call)) => self.hear_voices(&i16_to_f32(call)),
-                            None => self.hear_voices(&mixed),
+                            Some((_, call)) => self.hear_voices(i16_to_f32(call)),
+                            None => self.hear_voices(for_voices(&mut mixed)),
                         }
                     };
                     used_diarizer = voices.is_some();
@@ -6525,6 +6550,7 @@ impl AppState {
                     }
                 }
                 Err(err) => {
+                    warn!(error = format!("{err:#}"), "meeting: transcription failed");
                     if let Ok(mut set) = self.enhancing_meeting_ids.lock() {
                         set.remove(&id);
                     }
@@ -6545,7 +6571,7 @@ impl AppState {
                             bookmarks: job.bookmarks_vec,
                             event_id: job.event_id,
                             detect_url: job.detect_url,
-                            mixed_16k: mixed,
+                            mixed_16k: if audio_on_disk { Vec::new() } else { mixed },
                             wav_path: wav_path_opt,
                             interpreted: job.interpreted.clone(),
                         });
@@ -6615,6 +6641,12 @@ impl AppState {
             && wav_path_opt.as_deref() == Some(scratch_wav.as_path())
             && crate::meetings::scratch::note_path(&self.paths.audio_dir, &id).exists();
 
+        // The audio was heard: what is left of it goes before the notes, where the local AI may
+        // need the memory. A retry after a failed save reads it back from the recording.
+        drop(tracks);
+        if audio_on_disk {
+            mixed = Vec::new();
+        }
         let synth_started = Instant::now();
         let synth = self.synthesize_meeting_notes_sync(
             &job.title,
@@ -7179,12 +7211,14 @@ impl AppState {
             return Err(anyhow!("o modelo de transcrição de reuniões não está baixado"));
         }
         let path = crate::meetings::scratch::wav_path(&self.paths.audio_dir, &note.id);
-        let decoded = crate::importers::decode_wav(&path).map_err(|e| anyhow!("{e}"))?;
-        let mixed = crate::importers::resample_mono(&decoded.samples_mono, decoded.sample_rate, 16_000);
-        if mixed.is_empty() {
+        // Only its length is read here: the finishing reads the audio itself, once (each side
+        // apart, after a call).
+        let reader = hound::WavReader::open(&path).map_err(|e| anyhow!("{e}"))?;
+        let duration = reader.duration() as f64 / reader.spec().sample_rate.max(1) as f64;
+        drop(reader);
+        if !crate::meetings::scratch::wav_has_audio(&path) {
             return Err(anyhow!("a gravação está vazia"));
         }
-        let duration = decoded.duration_seconds;
         let started = chrono::DateTime::parse_from_rfc3339(&note.started_at)
             .map(|d| d.with_timezone(&Utc))
             .unwrap_or_else(|_| Utc::now() - chrono::Duration::milliseconds((duration * 1000.0) as i64));
@@ -7201,7 +7235,7 @@ impl AppState {
             bookmarks_vec: note.bookmarks.clone(),
             event_id: note.event_id.clone(),
             detect_url: note.detect_url.clone(),
-            retry_mixed: Some(mixed),
+            retry_mixed: Some(Vec::new()),
             retry_wav: Some(path),
             loopback: None,
             room_mode: note.room_mode,
@@ -10004,7 +10038,8 @@ fn read_stereo_tracks(path: &std::path::Path) -> Option<(Vec<i16>, Vec<i16>)> {
     if spec.channels != 2 || spec.sample_rate != 16_000 || spec.bits_per_sample != 16 {
         return None;
     }
-    let (mut mic, mut call) = (Vec::new(), Vec::new());
+    let frames = reader.duration() as usize;
+    let (mut mic, mut call) = (Vec::with_capacity(frames), Vec::with_capacity(frames));
     for (i, v) in reader.samples::<i16>().enumerate() {
         let v = v.ok()?;
         if i % 2 == 0 { mic.push(v) } else { call.push(v) }

@@ -86,7 +86,9 @@ pub struct MeetingAudioCapture {
     pub mic_i16: Vec<i16>,
     /// The call alone (what the computer played), 16 kHz (empty in Room Mode).
     pub system_i16: Vec<i16>,
-    /// Balanced mono mix of `mic_16k` and `system_16k` at 16kHz.
+    /// Balanced mono mix of `mic_16k` and `system_16k` at 16kHz. Empty when the call was
+    /// recorded with each side apart and the stereo WAV was written: the sides are what is
+    /// transcribed, and a retry reads the mix back from the file (an hour of it is 230 MB).
     pub mixed_16k: Vec<f32>,
     /// Active (non-paused) recording duration in seconds.
     pub duration_secs: f64,
@@ -741,9 +743,13 @@ impl MeetingLoopbackSession {
             .lock()
             .map(|mut g| std::mem::take(&mut *g))
             .unwrap_or_default();
-        let inv = 1.0f32 / i16::MAX as f32;
-        let mixed_16k: Vec<f32> = mixed_i16.into_iter().map(|s| s as f32 * inv).collect();
-        let duration_secs = mixed_16k.len() as f64 / TARGET_SAMPLE_RATE as f64;
+        let duration_secs = mixed_i16.len() as f64 / TARGET_SAMPLE_RATE as f64;
+        let mixed_16k: Vec<f32> = if !system_i16.is_empty() && wav_path.is_some() {
+            Vec::new()
+        } else {
+            let inv = 1.0f32 / i16::MAX as f32;
+            mixed_i16.into_iter().map(|s| s as f32 * inv).collect()
+        };
 
         let mic_device_name = self.shared.mic_device_name.lock().ok().and_then(|g| g.clone());
         let system_device_name = self

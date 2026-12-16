@@ -114,6 +114,16 @@ impl LocalDiarizer {
         samples_16k_mono: &[f32],
         profile: StreamingProfile,
     ) -> Result<DiarizationOutput> {
+        self.diarize_owned(samples_16k_mono.to_vec(), profile)
+    }
+
+    /// As `diarize_samples`, for audio the caller no longer needs: Sortformer takes it by value,
+    /// so it is handed over instead of copied (an hour of a call is 230 MB).
+    pub fn diarize_owned(
+        &self,
+        samples_16k_mono: Vec<f32>,
+        profile: StreamingProfile,
+    ) -> Result<DiarizationOutput> {
         if samples_16k_mono.len() < TARGET_SAMPLE_RATE as usize / 2 {
             return Ok(DiarizationOutput {
                 turns: Vec::new(),
@@ -133,7 +143,7 @@ impl LocalDiarizer {
 
         let raw_segments = loaded
             .engine
-            .diarize(samples_16k_mono.to_vec(), TARGET_SAMPLE_RATE, 1)
+            .diarize(samples_16k_mono, TARGET_SAMPLE_RATE, 1)
             .map_err(|e| anyhow!("Sortformer diarization failed: {e}"))?;
 
         let mut turns: Vec<DiarizationTurn> = raw_segments

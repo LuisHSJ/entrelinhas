@@ -446,6 +446,32 @@ fn server() -> &'static tokio::sync::Mutex<Option<Running>> {
 
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
 
+/// What the app does around the server, which holds GBs: free what it can before one starts (the
+/// speech model, a GB or two, is reloaded by the next dictation) and get it back once it stops.
+pub struct ServerHooks {
+    pub before_start: Box<dyn Fn() + Send + Sync>,
+    pub after_stop: Box<dyn Fn() + Send + Sync>,
+}
+
+static HOOKS: OnceLock<ServerHooks> = OnceLock::new();
+
+/// Set once, at launch.
+pub fn set_hooks(hooks: ServerHooks) {
+    let _ = HOOKS.set(hooks);
+}
+
+/// Off the async threads: freeing the speech model waits for a dictation being transcribed.
+async fn run_hook(which: fn(&ServerHooks) -> &(dyn Fn() + Send + Sync)) {
+    if HOOKS.get().is_some() {
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Some(h) = HOOKS.get() {
+                which(h)();
+            }
+        })
+        .await;
+    }
+}
+
 fn last_used() -> &'static Mutex<Instant> {
     static AT: OnceLock<Mutex<Instant>> = OnceLock::new();
     AT.get_or_init(|| Mutex::new(Instant::now()))
@@ -487,6 +513,7 @@ async fn ensure(b: &Builtin) -> anyhow::Result<u16> {
         let _ = r.child.start_kill();
         *guard = None;
     }
+    run_hook(|h| &*h.before_start).await;
     let on = runs_on();
     let running = match launch(b, &exe, on).await {
         Err(err) if on == RunsOn::Card => {
@@ -606,6 +633,8 @@ fn start_reaper() {
             if let Some(mut r) = guard.take() {
                 tracing::info!("local AI: idle, stopping the server");
                 let _ = r.child.kill().await;
+                drop(guard);
+                run_hook(|h| &*h.after_stop).await;
             }
         }
     });
@@ -613,8 +642,10 @@ fn start_reaper() {
 
 /// Stops the server now (when the model is removed or swapped).
 pub async fn stop() {
-    if let Some(mut r) = server().lock().await.take() {
+    let stopped = server().lock().await.take();
+    if let Some(mut r) = stopped {
         let _ = r.child.kill().await;
+        run_hook(|h| &*h.after_stop).await;
     }
 }
 

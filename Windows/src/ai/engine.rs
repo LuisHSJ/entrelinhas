@@ -337,6 +337,26 @@ impl AIEngineService {
         found
     }
 
+    /// `detect_subscription_clis`, looked up again after 30 s (or a settings change). Each look
+    /// starts `where.exe` three times, and the AI screen asks for the status several times a
+    /// second while a model downloads.
+    fn detect_subscription_clis_cached() -> Vec<DetectedCLI> {
+        static SEEN: std::sync::Mutex<Option<(Instant, u64, Vec<DetectedCLI>)>> = std::sync::Mutex::new(None);
+        let epoch = PROBE_CACHE_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
+        if let Ok(guard) = SEEN.lock() {
+            if let Some((at, seen_epoch, clis)) = guard.as_ref() {
+                if *seen_epoch == epoch && at.elapsed() < Duration::from_secs(30) {
+                    return clis.clone();
+                }
+            }
+        }
+        let fresh = Self::detect_subscription_clis();
+        if let Ok(mut guard) = SEEN.lock() {
+            *guard = Some((Instant::now(), epoch, fresh.clone()));
+        }
+        fresh
+    }
+
     pub async fn probe_capabilities(cfg: &AIEngineConfig) -> AICapabilities {
         let local_fut = async {
             if cfg.builtin.is_some() {
@@ -354,7 +374,7 @@ impl AIEngineService {
             }
             (false, Vec::new())
         };
-        let cli_fut = tokio::task::spawn_blocking(Self::detect_subscription_clis);
+        let cli_fut = tokio::task::spawn_blocking(Self::detect_subscription_clis_cached);
 
         let ((local_reachable, detected_local_models), cli_res) = tokio::join!(local_fut, cli_fut);
         let detected_clis = cli_res.unwrap_or_default();

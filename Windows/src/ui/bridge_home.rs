@@ -831,7 +831,7 @@ pub fn build_feed_items(state: &AppState) -> Result<Vec<Item>, BridgeError> {
             command_steps: None,
         });
     }
-    for mtg in state.store.list_completed_meetings(None)? {
+    for mtg in state.store.list_meetings_brief(true)? {
         let raw_notes = [
             mtg.summary.as_deref(),
             mtg.enhanced_notes.as_deref(),
@@ -859,8 +859,8 @@ pub fn build_feed_items(state: &AppState) -> Result<Vec<Item>, BridgeError> {
             .or(mtg.transcript_md.clone())
             .unwrap_or_default();
         // The row shows a few lines; the whole text (an hour of transcript, at times) is read
-        // by the meeting's own page and by the search (`search.query`), not sent with every
-        // refresh of Home.
+        // by the meeting's own page and by the search (`search.query`), not with every refresh
+        // of Home (`list_meetings_brief`).
         let preview: String = preview.chars().take(FEED_PREVIEW_CHARS).collect();
         let mut folder_ids = Vec::new();
         if let Some(fid) = mtg.folder_id {

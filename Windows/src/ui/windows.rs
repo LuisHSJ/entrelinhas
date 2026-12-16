@@ -57,10 +57,15 @@ pub fn point_in_regions(regions: &[HitRect], x: f64, y: f64) -> bool {
     })
 }
 
+/// Whether the loop's clock runs fast (see `run_gui_app`).
+static UI_TICK_FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[derive(Debug, Clone)]
 pub enum GuiEvent {
     Host(HostEvent),
     Tick,
+    /// The microphones found now (read off the interface's thread, every 15 s).
+    Mics(Vec<(String, String)>),
     IndicatorRegions(Vec<HitRect>),
     #[allow(dead_code)]
     Custom(String),
@@ -1202,7 +1207,12 @@ pub fn run_gui_app(state: Arc<AppState>, quit_flag: Option<Arc<std::sync::atomic
     let mut web_ctx = WebContext::new(Some(webview_dir));
 
     let mut cached_mics = refresh_available_mics();
-    let mut tray = match TrayController::new() {
+    let wake = std::sync::Mutex::new(proxy.clone());
+    let mut tray = match TrayController::new(move || {
+        if let Ok(p) = wake.lock() {
+            let _ = p.send_event(GuiEvent::Tick);
+        }
+    }) {
         Ok(mut t) => {
             t.sync_context(build_tray_context(&state, &cached_mics));
             Some(t)
@@ -1278,6 +1288,7 @@ pub fn run_gui_app(state: Arc<AppState>, quit_flag: Option<Arc<std::sync::atomic
             state.onboarding_enter_step(resume);
         }
     } else {
+        state.share_memory_with_local_ai();
         state.preload_active_model_on_launch();
     }
 
@@ -1292,26 +1303,44 @@ pub fn run_gui_app(state: Arc<AppState>, quit_flag: Option<Arc<std::sync::atomic
         });
     }
 
-    // Background ticker polling tray actions and overlay hover hit-testing cleanly.
+    // The loop's clock: every 25 ms while the indicator shows something clickable (the pointer is
+    // followed to let clicks through around it), every second otherwise (the tray menu's state).
+    // It used to tick every 25 ms for good, the app awake 40 times a second doing nothing.
+    // The microphones are listed here too, off the interface's thread.
     let tick_proxy = proxy.clone();
-    std::thread::Builder::new()
+    let ticker = std::thread::Builder::new()
         .name("resonant-ui-tick".to_string())
-        .spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(25));
-            if tick_proxy.send_event(GuiEvent::Tick).is_err() {
-                break;
+        .spawn(move || {
+            let mut last_mic_scan = Instant::now();
+            loop {
+                let fast = UI_TICK_FAST.load(std::sync::atomic::Ordering::Relaxed);
+                std::thread::park_timeout(Duration::from_millis(if fast { 25 } else { 1000 }));
+                if last_mic_scan.elapsed() >= Duration::from_secs(15) {
+                    last_mic_scan = Instant::now();
+                    if tick_proxy.send_event(GuiEvent::Mics(refresh_available_mics())).is_err() {
+                        break;
+                    }
+                }
+                if tick_proxy.send_event(GuiEvent::Tick).is_err() {
+                    break;
+                }
             }
         })
-        .ok();
+        .ok()
+        .map(|h| h.thread().clone());
 
     info!("Entrelinhas Windows GUI event loop started");
-    let mut last_tray_poll = Instant::now();
     let mut last_tray_sync = Instant::now();
-    let mut last_mic_scan = Instant::now();
     let mut analytics_session_finished = false;
 
     event_loop.run(move |event, elwt, control_flow| {
         *control_flow = ControlFlow::Wait;
+        let fast = indicator.as_ref().is_some_and(|i| i.visible && !i.interactive_regions.is_empty());
+        if fast != UI_TICK_FAST.swap(fast, std::sync::atomic::Ordering::Relaxed) {
+            if let Some(t) = &ticker {
+                t.unpark();
+            }
+        }
 
         if matches!(event, Event::LoopDestroyed) {
             state.secure_meeting_before_exit();
@@ -1395,147 +1424,144 @@ pub fn run_gui_app(state: Arc<AppState>, quit_flag: Option<Arc<std::sync::atomic
                     update_indicator_hit_test(ind);
                 }
                 if let Some(ref mut tr) = tray {
-                    if last_tray_poll.elapsed() >= Duration::from_millis(50) {
-                        last_tray_poll = Instant::now();
-                        for act in tr.poll_actions() {
-                            match act {
-                                TrayAction::OpenMain => {
-                                    let _ = proxy.send_event(GuiEvent::Host(HostEvent::ShowMain { route: None }));
-                                }
-                                TrayAction::ToggleDictation => {
-                                    let st = Arc::clone(&state);
-                                    let is_rec = st.dictation.lock().map(|d| d.is_recording).unwrap_or(false);
-                                    if is_rec {
-                                        state.tokio_rt.spawn_blocking(move || {
-                                            let _ = st.stop_dictation();
-                                        });
-                                    } else {
-                                        state.tokio_rt.spawn_blocking(move || {
-                                            if let Err(err) = st.clone().start_dictation("dictation") {
-                                                st.show_dictation_error(err.to_string());
-                                            }
-                                        });
-                                    }
-                                }
-                                TrayAction::StartMemo => {
-                                    let st = Arc::clone(&state);
+                    for act in tr.poll_actions() {
+                        match act {
+                            TrayAction::OpenMain => {
+                                let _ = proxy.send_event(GuiEvent::Host(HostEvent::ShowMain { route: None }));
+                            }
+                            TrayAction::ToggleDictation => {
+                                let st = Arc::clone(&state);
+                                let is_rec = st.dictation.lock().map(|d| d.is_recording).unwrap_or(false);
+                                if is_rec {
                                     state.tokio_rt.spawn_blocking(move || {
-                                        if let Err(err) = st.clone().start_dictation("memo") {
+                                        let _ = st.stop_dictation();
+                                    });
+                                } else {
+                                    state.tokio_rt.spawn_blocking(move || {
+                                        if let Err(err) = st.clone().start_dictation("dictation") {
                                             st.show_dictation_error(err.to_string());
                                         }
                                     });
                                 }
-                                TrayAction::PasteLastTranscript => {
-                                    let st = Arc::clone(&state);
+                            }
+                            TrayAction::StartMemo => {
+                                let st = Arc::clone(&state);
+                                state.tokio_rt.spawn_blocking(move || {
+                                    if let Err(err) = st.clone().start_dictation("memo") {
+                                        st.show_dictation_error(err.to_string());
+                                    }
+                                });
+                            }
+                            TrayAction::PasteLastTranscript => {
+                                let st = Arc::clone(&state);
+                                state.tokio_rt.spawn_blocking(move || {
+                                    let _ = st.paste_last_transcript();
+                                });
+                            }
+                            TrayAction::ToggleMeeting => {
+                                let st = Arc::clone(&state);
+                                let active = st
+                                    .meeting
+                                    .lock()
+                                    .map(|m| m.is_active_or_starting())
+                                    .unwrap_or(false);
+                                if active {
                                     state.tokio_rt.spawn_blocking(move || {
-                                        let _ = st.paste_last_transcript();
+                                        let _ = st.stop_meeting();
                                     });
-                                }
-                                TrayAction::ToggleMeeting => {
-                                    let st = Arc::clone(&state);
-                                    let active = st
-                                        .meeting
-                                        .lock()
-                                        .map(|m| m.is_active_or_starting())
-                                        .unwrap_or(false);
-                                    if active {
-                                        state.tokio_rt.spawn_blocking(move || {
-                                            let _ = st.stop_meeting();
-                                        });
-                                    } else {
-                                        state.tokio_rt.spawn_blocking(move || {
-                                            let _ = st.start_meeting(None, false);
-                                        });
-                                    }
-                                }
-                                TrayAction::ToggleMeetingPause => {
-                                    state.toggle_meeting_pause();
-                                }
-                                TrayAction::BookmarkMeeting => {
-                                    if let Ok(mut m) = state.meeting.lock() {
-                                        m.add_bookmark(None);
-                                    }
-                                    state.save_meeting_notes_for_recovery();
-                                    state.push("meeting.changed", Value::Null);
-                                }
-                                TrayAction::ToggleCaptions => {
-                                    let st = Arc::clone(&state);
+                                } else {
                                     state.tokio_rt.spawn_blocking(move || {
-                                        if let Err(e) = st.toggle_captions() {
-                                            warn!(error = %e, "captions: could not start");
-                                            // No key yet: take the user to where it goes.
-                                            if !st.captions_status()["hasKey"].as_bool().unwrap_or(false) {
-                                                st.emit_host(HostEvent::ShowMain {
-                                                    route: Some(json!({ "screen": "settings", "section": "live", "anchor": "sec-captions" })),
-                                                });
-                                            }
-                                        }
+                                        let _ = st.start_meeting(None, false);
                                     });
-                                }
-                                TrayAction::OpenCompanion => {
-                                    if let Ok(mut c) = state.companion.lock() {
-                                        c.set_mode("panel");
-                                    }
-                                    state.emit_host(HostEvent::SetCompanionMode("panel".to_string()));
-                                    state.push_to(
-                                        Surface::Companion,
-                                        "companion.mode",
-                                        json!({ "mode": "panel" }),
-                                    );
-                                }
-                                TrayAction::SelectMicrophone(uid) => {
-                                    let st = Arc::clone(&state);
-                                    state.tokio_rt.spawn_blocking(move || {
-                                        let _ = st.select_microphone_from_indicator(&uid);
-                                    });
-                                }
-                                TrayAction::SelectIndicatorStyle(style) => {
-                                    let _ = state.settings.update(|s| {
-                                        s.dictation_indicator_style = style.clone();
-                                        s.dictation_at_bottom = style == "bottomPill";
-                                    });
-                                    if let Ok(dto) = serde_json::to_value(state.full_settings_dto()) {
-                                        state.push("settings.changed", dto);
-                                    }
-                                    state.refresh_active_indicator();
-                                    state.emit_host(HostEvent::RefreshTrayMenu);
-                                }
-                                TrayAction::SelectLanguage(code) => {
-                                    let trimmed = code.trim().to_ascii_lowercase();
-                                    let resolved = if trimmed.is_empty() {
-                                        "auto".to_string()
-                                    } else {
-                                        trimmed
-                                    };
-                                    let _ = state.settings.update(|s| {
-                                        s.transcription_language = resolved;
-                                    });
-                                    if let Ok(dto) = serde_json::to_value(state.full_settings_dto()) {
-                                        state.push("settings.changed", dto);
-                                    }
-                                    state.refresh_active_indicator();
-                                    state.emit_host(HostEvent::RefreshTrayMenu);
-                                }
-                                TrayAction::OpenSettings => {
-                                    let _ = proxy.send_event(GuiEvent::Host(HostEvent::ShowMain {
-                                        route: Some(json!({ "screen": "settings", "section": "general" })),
-                                    }));
-                                }
-                                TrayAction::Quit => {
-                                    *control_flow = ControlFlow::Exit;
                                 }
                             }
+                            TrayAction::ToggleMeetingPause => {
+                                state.toggle_meeting_pause();
+                            }
+                            TrayAction::BookmarkMeeting => {
+                                if let Ok(mut m) = state.meeting.lock() {
+                                    m.add_bookmark(None);
+                                }
+                                state.save_meeting_notes_for_recovery();
+                                state.push("meeting.changed", Value::Null);
+                            }
+                            TrayAction::ToggleCaptions => {
+                                let st = Arc::clone(&state);
+                                state.tokio_rt.spawn_blocking(move || {
+                                    if let Err(e) = st.toggle_captions() {
+                                        warn!(error = %e, "captions: could not start");
+                                        // No key yet: take the user to where it goes.
+                                        if !st.captions_status()["hasKey"].as_bool().unwrap_or(false) {
+                                            st.emit_host(HostEvent::ShowMain {
+                                                route: Some(json!({ "screen": "settings", "section": "live", "anchor": "sec-captions" })),
+                                            });
+                                        }
+                                    }
+                                });
+                            }
+                            TrayAction::OpenCompanion => {
+                                if let Ok(mut c) = state.companion.lock() {
+                                    c.set_mode("panel");
+                                }
+                                state.emit_host(HostEvent::SetCompanionMode("panel".to_string()));
+                                state.push_to(
+                                    Surface::Companion,
+                                    "companion.mode",
+                                    json!({ "mode": "panel" }),
+                                );
+                            }
+                            TrayAction::SelectMicrophone(uid) => {
+                                let st = Arc::clone(&state);
+                                state.tokio_rt.spawn_blocking(move || {
+                                    let _ = st.select_microphone_from_indicator(&uid);
+                                });
+                            }
+                            TrayAction::SelectIndicatorStyle(style) => {
+                                let _ = state.settings.update(|s| {
+                                    s.dictation_indicator_style = style.clone();
+                                    s.dictation_at_bottom = style == "bottomPill";
+                                });
+                                if let Ok(dto) = serde_json::to_value(state.full_settings_dto()) {
+                                    state.push("settings.changed", dto);
+                                }
+                                state.refresh_active_indicator();
+                                state.emit_host(HostEvent::RefreshTrayMenu);
+                            }
+                            TrayAction::SelectLanguage(code) => {
+                                let trimmed = code.trim().to_ascii_lowercase();
+                                let resolved = if trimmed.is_empty() {
+                                    "auto".to_string()
+                                } else {
+                                    trimmed
+                                };
+                                let _ = state.settings.update(|s| {
+                                    s.transcription_language = resolved;
+                                });
+                                if let Ok(dto) = serde_json::to_value(state.full_settings_dto()) {
+                                    state.push("settings.changed", dto);
+                                }
+                                state.refresh_active_indicator();
+                                state.emit_host(HostEvent::RefreshTrayMenu);
+                            }
+                            TrayAction::OpenSettings => {
+                                let _ = proxy.send_event(GuiEvent::Host(HostEvent::ShowMain {
+                                    route: Some(json!({ "screen": "settings", "section": "general" })),
+                                }));
+                            }
+                            TrayAction::Quit => {
+                                *control_flow = ControlFlow::Exit;
+                            }
                         }
-                    }
-                    if last_mic_scan.elapsed() >= Duration::from_secs(15) {
-                        last_mic_scan = Instant::now();
-                        cached_mics = refresh_available_mics();
                     }
                     if last_tray_sync.elapsed() >= Duration::from_secs(1) {
                         last_tray_sync = Instant::now();
                         tr.sync_context(build_tray_context(&state, &cached_mics));
                     }
                 }
+            }
+
+            Event::UserEvent(GuiEvent::Mics(mics)) => {
+                cached_mics = mics;
             }
 
             Event::UserEvent(GuiEvent::IndicatorRegions(regions)) => {
@@ -1698,7 +1724,6 @@ pub fn run_gui_app(state: Arc<AppState>, quit_flag: Option<Arc<std::sync::atomic
                 HostEvent::RefreshTrayMenu => {
                     if let Some(ref mut tr) = tray {
                         cached_mics = refresh_available_mics();
-                        last_mic_scan = Instant::now();
                         last_tray_sync = Instant::now();
                         tr.sync_context(build_tray_context(&state, &cached_mics));
                     }

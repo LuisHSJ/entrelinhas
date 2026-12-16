@@ -879,6 +879,53 @@ impl DataStore {
         Ok(((all - commands).max(0) as usize, commands.max(0) as usize))
     }
 
+    /// Words of every dictation and memo, added up in the database.
+    pub fn total_word_count(&self) -> Result<u64> {
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let total: i64 = conn.query_row(
+            "SELECT (SELECT COALESCE(SUM(MAX(word_count, 0)), 0) FROM dictations)
+                  + (SELECT COALESCE(SUM(MAX(word_count, 0)), 0) FROM memos)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(total.max(0) as u64)
+    }
+
+    /// Every dictation without its texts (kept only where the word count is missing): for counting.
+    pub fn list_dictations_brief(&self) -> Result<Vec<DictationRecord>> {
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stmt = conn.prepare(
+            "SELECT id, title, CASE WHEN word_count > 0 THEN '' ELSE text END, NULL, created_at,
+                    app_name, bundle_id, url, duration_seconds, word_count, folder_path,
+                    audio_path, tags_json, NULL, mode, external_id
+             FROM dictations ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], row_to_dictation)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Every memo without its text (kept only where the word count is missing): for counting.
+    pub fn list_memos_brief(&self) -> Result<Vec<MemoRecord>> {
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stmt = conn.prepare(
+            "SELECT id, title, CASE WHEN word_count > 0 THEN '' ELSE text END, created_at,
+                    duration_seconds, word_count, audio_path, tags_json
+             FROM memos ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], row_to_memo)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// The meetings with their long texts cut short (`BRIEF_CHARS`): for lists and counts.
+    pub fn list_meetings_brief(&self, completed_only: bool) -> Result<Vec<MeetingRecord>> {
+        let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        list_meetings_with(&conn, completed_only, None, true)
+    }
+
     pub fn count_dictations(&self) -> Result<usize> {
         let conn = self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM dictations", [], |r| r.get(0))?;
@@ -2356,33 +2403,44 @@ pub(crate) fn list_meetings_conn(
     completed_only: bool,
     limit: Option<usize>,
 ) -> Result<Vec<MeetingRecord>> {
-    let where_clause = if completed_only {
-        "WHERE active_jsonl_path IS NULL "
-    } else {
-        ""
-    };
-    let sql = match limit {
-        Some(n) => format!(
-            "SELECT id, title, started_at, ended_at, scheduled_start, scheduled_end,
-                    duration_seconds, word_count, app_name, conferencing_url, organizer,
-                    calendar_name, location, calendar_account, is_recurring, summary,
-                    enhanced_notes, user_notes, post_meeting_notes, action_items_json,
-                    bookmarks_json, people_json, transcript_md, refined_transcript_md,
-                    speaker_aliases_json, has_audio, audio_path, folder_id, pinned,
-                    template_id, active_jsonl_path, tags_json, enhanced_notes_engine
-             FROM meetings {where_clause}ORDER BY started_at DESC LIMIT {n}"
-        ),
-        None => format!(
-            "SELECT id, title, started_at, ended_at, scheduled_start, scheduled_end,
-                    duration_seconds, word_count, app_name, conferencing_url, organizer,
-                    calendar_name, location, calendar_account, is_recurring, summary,
-                    enhanced_notes, user_notes, post_meeting_notes, action_items_json,
-                    bookmarks_json, people_json, transcript_md, refined_transcript_md,
-                    speaker_aliases_json, has_audio, audio_path, folder_id, pinned,
-                    template_id, active_jsonl_path, tags_json, enhanced_notes_engine
-             FROM meetings {where_clause}ORDER BY started_at DESC"
-        ),
-    };
+    list_meetings_with(conn, completed_only, limit, false)
+}
+
+/// The meetings' columns, in `row_to_meeting`'s order.
+const MEETING_COLUMNS: &str = "id, title, started_at, ended_at, scheduled_start, scheduled_end, \
+    duration_seconds, word_count, app_name, conferencing_url, organizer, calendar_name, location, \
+    calendar_account, is_recurring, summary, enhanced_notes, user_notes, post_meeting_notes, \
+    action_items_json, bookmarks_json, people_json, transcript_md, refined_transcript_md, \
+    speaker_aliases_json, has_audio, audio_path, folder_id, pinned, template_id, \
+    active_jsonl_path, tags_json, enhanced_notes_engine";
+
+/// How much of each long text a brief list keeps: enough for a row's preview (and to tell an
+/// empty text from one), a sliver of an hour's transcript (~60 KB).
+const BRIEF_CHARS: usize = 2000;
+
+fn list_meetings_with(
+    conn: &Connection,
+    completed_only: bool,
+    limit: Option<usize>,
+    brief: bool,
+) -> Result<Vec<MeetingRecord>> {
+    let where_clause = if completed_only { "WHERE active_jsonl_path IS NULL " } else { "" };
+    let columns = MEETING_COLUMNS
+        .split(',')
+        .map(str::trim)
+        .map(|c| match c {
+            "summary" | "enhanced_notes" | "user_notes" | "post_meeting_notes" | "transcript_md"
+            | "refined_transcript_md"
+                if brief =>
+            {
+                format!("substr({c}, 1, {BRIEF_CHARS}) AS {c}")
+            }
+            _ => c.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let limit = limit.map(|n| format!(" LIMIT {n}")).unwrap_or_default();
+    let sql = format!("SELECT {columns} FROM meetings {where_clause}ORDER BY started_at DESC{limit}");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
         .query_map([], row_to_meeting)?
@@ -2824,6 +2882,51 @@ mod tests {
             mode: "dictation".to_string(),
             external_id: None,
         }
+    }
+
+    #[test]
+    fn brief_lists_keep_what_lists_and_counts_need() {
+        let dir = TempDir::new().unwrap();
+        let store = DataStore::open(dir.path().join("s.db")).unwrap();
+        let mut meeting = sample_meeting("m1", "2026-12-01T10:00:00Z");
+        meeting.transcript_md = Some("palavra ".repeat(5000));
+        store.insert_meeting(&meeting).unwrap();
+        let mut active = sample_meeting("m2", "2026-12-02T10:00:00Z");
+        active.active_jsonl_path = Some("x.jsonl".to_string());
+        store.insert_meeting(&active).unwrap();
+        let mut said = sample_dictation("d1", "2026-12-03T10:00:00Z");
+        said.word_count = 0;
+        store.insert_dictation(&said).unwrap();
+        store.insert_dictation(&sample_dictation("d2", "2026-12-04T10:00:00Z")).unwrap();
+        store
+            .insert_memo(&MemoRecord {
+                id: "memo".to_string(),
+                title: "Memo".to_string(),
+                text: "Comprar leite".to_string(),
+                created_at: "2026-12-05T10:00:00Z".to_string(),
+                duration_seconds: 5.0,
+                word_count: 2,
+                audio_path: None,
+                tags: vec![],
+            })
+            .unwrap();
+
+        let brief = store.list_meetings_brief(true).unwrap();
+        assert_eq!(brief.len(), 1, "only finished meetings");
+        let m = &brief[0];
+        assert_eq!(m.transcript_md.as_deref().map(|t| t.chars().count()), Some(BRIEF_CHARS));
+        assert_eq!(m.summary, meeting.summary);
+        assert_eq!(m.action_items.len(), meeting.action_items.len());
+        assert_eq!((m.word_count, m.people.len()), (meeting.word_count, meeting.people.len()));
+        assert_eq!(store.list_meetings_brief(false).unwrap().len(), 2);
+
+        let dictations = store.list_dictations_brief().unwrap();
+        assert_eq!(dictations.len(), 2);
+        let (no_count, counted) = (&dictations[1], &dictations[0]);
+        assert_eq!(no_count.text, said.text, "kept where the words were not counted");
+        assert!(counted.text.is_empty() && counted.raw_text.is_none());
+        assert!(store.list_memos_brief().unwrap()[0].text.is_empty());
+        assert_eq!(store.total_word_count().unwrap(), 4 + 2);
     }
 
     #[test]

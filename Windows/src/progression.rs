@@ -415,9 +415,10 @@ pub fn build_insights_from_store(
     store: &DataStore,
     range: InsightsTimeRange,
 ) -> Result<InsightsSnapshot> {
-    let dictations = store.list_dictations(None)?;
-    let memos = store.list_memos(None)?;
-    let meetings = store.list_meetings(None)?;
+    // Only dates, durations and word counts are read: the texts stay in the database.
+    let dictations = store.list_dictations_brief()?;
+    let memos = store.list_memos_brief()?;
+    let meetings = store.list_meetings_brief(false)?;
     Ok(build_insights_snapshot(
         &dictations,
         &memos,
